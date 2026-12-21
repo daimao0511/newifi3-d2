@@ -15,13 +15,14 @@ env:
   PROFILE: 'd-team_newifi-d2'
   OPENCLASH_VER: '0.48.002'
   OPENCLASH_SHA256: 'f7ebbd43f9be15c5e6df26e5d0c03d50d0bb8f7fa4cc0d2c2bf048b08c0b155b'
+  # 注意：PKGS 是 YAML 折叠块，块内不能写 # 注释，否则注释会被当成包名传给 ImageBuilder。
+  # 用 ip-full 替代 ip-tiny：SQM 和 OpenClash 的 ip 依赖都能满足，且两者不能共存。
   PKGS: >-
     luci-ssl
     luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
     curl ca-bundle bash
     openssh-sftp-server
     sqm-scripts luci-app-sqm luci-i18n-sqm-zh-cn
-    # ip-full 同时满足 SQM 的 ip 依赖和 OpenClash 的要求；不能和 ip-tiny 共存
     tc-tiny ip-full kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
     wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2
     luci-app-openclash luci-compat
