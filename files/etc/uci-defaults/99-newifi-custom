@@ -5,12 +5,14 @@
 #
 # 内容 = 这台机器真实在用的配置，别的一律不碰：
 #   1) LAN 172.20.0.1/24
-#   2) wan2 = lan1, 192.168.116.253/24
-#   3) 4 条静态路由经 192.168.116.250
-#   4) 防火墙 wan 区纳入 wan2，放行 1089 / 1688 / 123
-#   5) 代理服务、KMS 服务自启
-#   6) SQM 整形（cake）、NTP 服务端
-#   7) wifi 关掉、apk 源换国内镜像
+#   2) WAN = 固定 IP 172.100.22.69/24，网关 172.100.22.1
+#   3) wan2 = lan1, 192.168.116.253/24
+#   4) 4 条静态路由经 192.168.116.250
+#   5) 防火墙 wan 区纳入 wan2，放行 1089 / 123
+#   6) 代理服务自启
+#   7) UU 主机加速自启（二进制内置，手机 App 绑定）
+#   8) SQM 整形（cake）、NTP 服务端
+#   9) wifi 双频开启（SSID 模仿 TP-LINK，密码 19980511）、apk 源换国内镜像
 #
 # 注意：25.12 / 24.10 的 ramips/mt7621 都是 DSA，网口直接叫 lan1~lan4 / wan，
 # 不需要 VLAN 那套 swconfig 操作。设备树里 port@3 = lan1，就是原来 swconfig
@@ -21,6 +23,17 @@
 # ---------------- LAN ----------------
 uci set network.lan.ipaddr='172.20.0.1'
 uci set network.lan.netmask='255.255.255.0'
+
+# ---------------- WAN（外网固定 IP） ----------------
+# 固件默认 wan 是 dhcp，这台外网已改成固定 IP：首启直接写死。
+# device 保持固件默认物理口 wan（DSA 下就是 port4），不动。
+uci set network.wan.proto='static'
+uci set network.wan.ipaddr='172.100.22.69'
+uci set network.wan.netmask='255.255.255.0'
+uci set network.wan.gateway='172.100.22.1'
+uci set network.wan.multipath='off'
+uci -q delete network.wan.dns
+uci add_list network.wan.dns='114.114.114.114'
 
 # ---------------- 把 lan1 从 br-lan 摘出来 ----------------
 # br-lan 是匿名的 config device 段，只能按 name 找到它的下标
@@ -77,7 +90,6 @@ add_rule() { # $1 端口  $2 协议  $3 规则名
 	uci set "firewall.@rule[-1].target=ACCEPT"
 }
 add_rule 1089 tcp Allow-proxy-mipsle-1089
-add_rule 1688 tcp Allow-kms-1688
 add_rule 123 udp Allow-ntp-123
 
 # SQM 和 flow offloading 是互斥的：offload 让转发流量跳过 qdisc，
@@ -86,11 +98,6 @@ uci set firewall.@defaults[0].flow_offloading='0'
 uci set firewall.@defaults[0].flow_offloading_hw='0'
 
 uci commit firewall
-
-# ---------------- DNS：给 KMS 一个短名字 ----------------
-# 客户端 slmgr /skms kms.lan:1688 就能用，不用记 IP
-uci -q add_list 'dhcp.@dnsmasq[0].address=/kms.lan/172.20.0.1'
-uci commit dhcp
 
 # ---------------- 代理服务自启 ----------------
 # 二进制仍然只在 /tmp（内存盘），闪存上只有这个 2KB 的 init 脚本，不写 NAND
@@ -101,11 +108,15 @@ if [ -x /etc/init.d/proxy-mipsle ]; then
 	/etc/init.d/proxy-mipsle start &
 fi
 
-# ---------------- KMS 激活服务自启 ----------------
-# 纯本地服务，不依赖网络，直接起
-if [ -x /etc/init.d/vlmcsd ]; then
-	/etc/init.d/vlmcsd enable
-	/etc/init.d/vlmcsd start
+# ---------------- UU 主机加速自启 ----------------
+# 二进制 /usr/bin/uuplugin 已编进固件（只读 squashfs），init 脚本在
+# /etc/init.d/uuplugin。这里只做 enable + start；插件自身会按需把最新版
+# 解到 /tmp/uu/ 更新，绑定靠手机「UU 主机加速」App 登录网易账号完成。
+# 此刻网络可能还没起来，起不来没关系——它不是 respawn 服务，
+# 但固件里的二进制一直在，下次开机或 App 触发时照常拉起。
+if [ -x /etc/init.d/uuplugin ] && [ -x /usr/bin/uuplugin ]; then
+	/etc/init.d/uuplugin enable
+	/etc/init.d/uuplugin start >/dev/null 2>&1
 fi
 
 # ---------------- SQM 智能整形（cake） ----------------
@@ -139,7 +150,6 @@ uci commit sqm
 # ---------------- NTP 服务端 ----------------
 # enable_server=1 让 busybox ntpd 带 -l 参数对外应答；不加这个它只做客户端。
 # 上游服务器换成国内节点：默认那 4 个 pool.ntp.org 在国内解析慢、同步经常超时。
-# KMS 激活对时间敏感（客户端与服务器偏差超过 4 小时直接失败），
 # 内网机器统一指到路由器校时，比各自去连公网 NTP 稳。
 uci set system.ntp.enabled='1'
 uci set system.ntp.enable_server='1'
@@ -151,15 +161,82 @@ uci commit system
 /etc/init.d/sysntpd enable
 /etc/init.d/sysntpd restart >/dev/null 2>&1
 
-# ---------------- 关 wifi（这台只当有线路由用） ----------------
-# 首启时 /etc/config/wireless 由 mac80211 自动生成，未必已经存在；
-# 只有确实生成了 wifi-device 段才去改，避免写出半截配置把 wifi 弄坏。
-# 本固件已经把 wifi 驱动整个剔了，这段只是为了将来万一加回来时能自动关掉。
-if uci -q get 'wireless.@wifi-device[0]' >/dev/null 2>&1; then
-	uci set 'wireless.@wifi-device[0].disabled=1'
-	uci -q set 'wireless.@wifi-device[1].disabled=1'
-	uci commit wireless
+# ---------------- wifi：双频开启，SSID 模仿 TP-LINK ----------------
+# 固件已编进 kmod-mt7603（2.4G）+ kmod-mt76x2（5G）+ wpad-basic-mbedtls。
+# ImageBuilder 打包时未必带 /etc/config/wireless，首启这里先探测生成，再按
+# 频段分别设 SSID/密码。path 交给 wifi detect 自动填，不手写 PCI 地址——
+# 写错 path 整块 radio 直接起不来，吃过亏。
+if ! uci -q get wireless.radio0 >/dev/null 2>&1 && ! uci -q get wireless.radio1 >/dev/null 2>&1; then
+	wifi detect > /etc/config/wireless 2>/dev/null
+	# 模块可能还没加载完，探测不到就手动 modprobe 再来一次
+	if ! uci -q get wireless.radio0 >/dev/null 2>&1; then
+		modprobe mt7603e >/dev/null 2>&1
+		modprobe mt76x2e >/dev/null 2>&1
+		wifi detect > /etc/config/wireless 2>/dev/null
+	fi
 fi
+
+# TP-LINK 默认 SSID = TP-LINK_<MAC后四位> / TP-LINK_5G_<MAC后四位>
+# 用 br-lan 的 MAC（首启一定在），保留配置刷机时 SSID 稳定不变。
+MAC="$(cat /sys/class/net/br-lan/address 2>/dev/null | tr -d ':')"
+SUFFIX="$(printf '%s' "$MAC" | tail -c 4 | tr 'a-f' 'A-F')"
+[ -n "$SUFFIX" ] || SUFFIX='0000'
+WIFI_PASS='19980511'
+
+for radio in radio0 radio1; do
+	uci -q get "wireless.$radio" >/dev/null 2>&1 || continue
+
+	# 判频段：先看 band 字段，再看 path（MT7612E 在 :01:00.0，MT7603E 在 :02:00.0）
+	band="$(uci -q get "wireless.$radio.band")"
+	case "$band" in
+		5g|6g) is5g=1 ;;
+		2g)    is5g=0 ;;
+		*)
+			case "$(uci -q get "wireless.$radio.path")" in
+				*:01:00.0*) is5g=1 ;;
+				*:02:00.0*) is5g=0 ;;
+				*) [ "$radio" = radio1 ] && is5g=1 || is5g=0 ;;
+			esac
+			;;
+	esac
+
+	if [ "$is5g" -eq 1 ]; then
+		uci set "wireless.$radio.band=5g"
+		uci set "wireless.$radio.channel=auto"
+		uci set "wireless.$radio.htmode=VHT80"
+		SSID="TP-LINK_5G_$SUFFIX"
+	else
+		uci set "wireless.$radio.band=2g"
+		uci set "wireless.$radio.channel=auto"
+		uci set "wireless.$radio.htmode=HT20"
+		SSID="TP-LINK_$SUFFIX"
+	fi
+	uci set "wireless.$radio.disabled=0"
+	uci set "wireless.$radio.country=CN"
+
+	# 找 device 指向本 radio 的 wifi-iface；没有就新建一个
+	iface=''
+	j=0
+	while [ "$j" -lt 8 ]; do
+		uci -q get "wireless.@wifi-iface[$j]" >/dev/null 2>&1 || break
+		if [ "$(uci -q get "wireless.@wifi-iface[$j].device")" = "$radio" ]; then
+			iface="@wifi-iface[$j]"
+			break
+		fi
+		j=$((j + 1))
+	done
+	if [ -z "$iface" ]; then
+		uci add wireless wifi-iface >/dev/null
+		iface='@wifi-iface[-1]'
+		uci set "wireless.$iface.device=$radio"
+	fi
+	uci set "wireless.$iface.mode=ap"
+	uci set "wireless.$iface.network=lan"
+	uci set "wireless.$iface.ssid=$SSID"
+	uci set "wireless.$iface.encryption=psk2"
+	uci set "wireless.$iface.key=$WIFI_PASS"
+done
+uci commit wireless
 
 # ---------------- 界面：中文 + argon 主题 ----------------
 # 语言包（luci-i18n-*-zh-cn）已编进固件，这里把默认语言固定下来，
@@ -188,11 +265,21 @@ fi
 # ---------------- root 密码兜底 / SSH 登录 ----------------
 # 刷完机 root 默认空密码，dropbear 直接拒绝登录；万一 LuCI 又因为主题/模板
 # 报错打不开，就彻底没有入口了（只能上 breed 重刷或拆机）。
-# 这里只在密码确实为空时设一个，已有密码一律不动，所以后续刷机默认保留原密码。
+# 这里只在密码确实为空或被锁定时设一个，已有密码一律不动，
+# 所以保留配置的后续刷机不会覆盖原密码。
+#
+# 注意：别用 grep '^root:[^!*]' 判断有没有密码——空密码的 shadow 行是
+# 'root::...'，':' 本身也属于 [^!*]，会把空密码误判成"已有密码"，
+# 结果这个分支永远不执行（踩过：每次刷完都得手动 passwd 才能 SSH）。
+# 用 awk 精确取第二个字段才对。
 ROOT_PASS='password'
-if ! grep -q '^root:[^!*]' /etc/shadow 2>/dev/null; then
-	printf '%s\n%s\n' "$ROOT_PASS" "$ROOT_PASS" | passwd root >/dev/null 2>&1 \
-		&& echo "root password set to default ($ROOT_PASS)"
+cur="$(awk -F: '$1=="root" {print $2}' /etc/shadow 2>/dev/null)"
+if [ -z "$cur" ] || [ "$cur" = '!' ] || [ "$cur" = '*' ]; then
+	if printf '%s\n%s\n' "$ROOT_PASS" "$ROOT_PASS" | passwd root >/dev/null 2>&1; then
+		logger -t 99-newifi-custom "root password set to default ($ROOT_PASS)"
+	else
+		logger -t 99-newifi-custom "FAILED to set root password"
+	fi
 fi
 uci -q set dropbear.@dropbear[0].PasswordAuth='on'
 uci -q set dropbear.@dropbear[0].RootPasswordAuth='on'

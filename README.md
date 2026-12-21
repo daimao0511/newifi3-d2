@@ -5,7 +5,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 
 ## 怎么出固件
 
-仓库 Actions → `build-newifi-d2` → **Run workflow**，10–15 分钟（要下 SDK 200MB + ImageBuilder 176MB）。
+仓库 Actions → `build-newifi-d2` → **Run workflow**，10–15 分钟（要下 ImageBuilder 176MB）。
 产物在 run 页面的 Artifacts：`newifi-d2-sysupgrade` → `openwrt-25.12.6-ramips-mt7621-d-team_newifi-d2-squashfs-sysupgrade.bin`。
 
 改 `files/` 下任何东西 push 到 `main` 会自动重编。
@@ -17,24 +17,30 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | 包 | 用途 |
 |---|---|
 | `luci-ssl` | 管理后台（含 uhttpd + HTTPS） |
-| `curl` + `ca-bundle` | 代理服务开机拉二进制要用 |
+| `curl` + `ca-bundle` | 手工测速 / 验证代理用（见「SQM 怎么调」「验证」）；代理二进制已内置，不靠它下载 |
 | `openssh-sftp-server` | **SFTP 文件传输**（113 KB）。dropbear 只做 SSH 外壳，收到 `subsystem sftp` 请求时 exec 编译期写死的 `/usr/lib/sftp-server`，缺了它 WinSCP/MobaXterm 只能走 SCP |
 | `sqm-scripts` + `luci-app-sqm` + `tc-tiny` + `kmod-sched-cake` + `kmod-ifb` | **SQM 流量整形**（cake），治 bufferbloat |
 | `iptables-nft` + `iptables-mod-ipopt` | `sqm-scripts` 的硬依赖（`piece_of_cake` 本身不调 iptables，但包定义里写了） |
-| `vlmcsd` | **KMS 激活服务**，监听 `1688`（官方源没有这个包，CI 里用 SDK 的 musl 工具链从源码编，KMS 数据内嵌，不依赖 `/etc/vlmcsd.kmd`）；配一个自写 LuCI 页面，菜单在「服务 → KMS 激活」 |
 | `busybox ntpd`（自带） | **NTP 服务端**，监听 `123/udp`，内网机器统一向路由器校时 |
+| `kmod-tun` | UU 加速器建 TUN 隧道要用（53 KB） |
+| `files/usr/bin/uuplugin`（内置） | **UU 主机加速种子二进制**（5 MB，CI 编进 squashfs）。运行时它自己按需把最新版解到 `/tmp/uu/` 更新，不依赖开机下载 apk |
 
-### 剔掉的（约省 2.9 MB）
+### 剔掉的（约省 0.55 MB）
 
 | 剔除 | 体积 | 为什么 |
 |---|---|---|
-| `wpad-basic-mbedtls` | ~950 KB | 没有 wifi 就不需要 supplicant/hostapd |
-| `kmod-mt7603` `kmod-mt76x2` `kmod-mac80211` `kmod-cfg80211` | ~1.4 MB | 5G/2.4G 驱动整套，这台只当有线路由 |
 | `kmod-usb3` `kmod-usb-ledtrig-usbport` | ~35 KB | 不接 USB |
-| `ppp` `ppp-mod-pppoe` | ~370 KB | WAN1 是 DHCP、WAN2 是静态，不拨号 |
+| `ppp` `ppp-mod-pppoe` | ~370 KB | WAN1/WAN2 都是静态 IP，不拨号 |
 | `odhcpd-ipv6only` | ~140 KB | 不做 IPv6 服务端（`odhcp6c` 客户端保留） |
 
-省下来的空间直接进 overlay，装包/存配置更宽裕。CI 里有一条硬校验：如果 wifi 驱动、wpad、ppp 还在镜像里，构建直接失败。
+### 保留的 wifi
+
+| 包 | 体积 | 为什么 |
+|---|---|---|
+| `wpad-basic-mbedtls` | ~950 KB | hostapd，AP 模式必须 |
+| `kmod-mt7603` `kmod-mt76x2` | ~1.4 MB | MT7621 板载 MT7603E(2.4G) + MT7612E(5G) 双频驱动 |
+
+留着 wifi 是为了手机能连路由器、给 UU 主机加速 App 绑定用。首启脚本配成双频 AP，SSID 走 TP-LINK 默认格式（`TP-LINK_<MAC后4位>` / `TP-LINK_5G_<MAC后4位>`），统一密码 `19980511`。CI 硬校验：`hostapd` 和 `mt7603e`/`mt76x2e` 两个驱动模块必须在镜像里，缺了直接构建失败；`ppp`/`wpa_supplicant` 必须不在。
 
 ### 预置的配置
 
@@ -43,16 +49,15 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | 项 | 值 |
 |---|---|
 | LAN | `172.20.0.1/24`（DHCP 池保持默认 `172.20.0.100–249`） |
-| WAN1（`wan` / port4） | 保持固件默认 `dhcp`，不动 |
+| WAN1（`wan` / port4） | `static 172.100.22.69/24`，网关 `172.100.22.1`，DNS `114.114.114.114`（外网固定 IP） |
 | WAN2（`wan2` / `lan1`） | `static 192.168.116.253/24`，从 `br-lan` 里摘出来 |
 | 4 条静态路由 | 见下，全部经 `192.168.116.250` |
-| 防火墙 | `wan` 区纳入 `wan2`；放行 `tcp/1089`、`tcp/1688`、`udp/123`，`src_ip 192.168.0.0/16`；**关掉 flow offloading**（它和 SQM 互斥） |
-| DNS | `kms.lan` → `172.20.0.1` |
-| 代理服务 | `/etc/init.d/proxy-mipsle`，开机从 NAS 拉到 `/tmp` 跑，`0.0.0.0:1089` |
-| KMS 服务 | `/etc/init.d/vlmcsd`，`/usr/bin/vlmcsd -D -e -P 1688` |
+| 防火墙 | `wan` 区纳入 `wan2`；放行 `tcp/1089`、`udp/123`，`src_ip 192.168.0.0/16`；**关掉 flow offloading**（它和 SQM 互斥） |
+| 代理服务 | `/etc/init.d/proxy-mipsle`，二进制内置在 `/usr/bin/proxy-mipsle`（只读 squashfs），开机直接跑 `0.0.0.0:1089`，不下载；固件里缺这个二进制就报错退出 |
+| UU 主机加速 | `/etc/init.d/uuplugin`，种子二进制内置在 `/usr/bin/uuplugin`，开机自启；**无 LuCI 页面**，靠手机「UU 主机加速」App 登录网易账号绑定路由器，绑定状态云端下发 |
 | SQM 整形 | `wan` 上跑 cake，下行 `100000` / 上行 `100000` kbit/s（激进模式，按线路上限 100M 设），进出双向 |
 | NTP 服务端 | `enable_server=1`，上游换 `ntp.aliyun.com` / `ntp.tencent.com` / `ntp.ntsc.ac.cn` |
-| wifi | 关掉（驱动本来也没装） |
+| wifi | 双频 AP：`TP-LINK_<MAC后4位>`（2.4G）+ `TP-LINK_5G_<MAC后4位>`（5G），统一密码 `19980511`，`country=CN` |
 | root 密码 | 空密码时设成 `password`（已有密码不覆盖），dropbear 显式开密码认证 |
 | 软件源 | `downloads.openwrt.org` → `mirrors.ustc.edu.cn/openwrt` |
 
@@ -175,41 +180,7 @@ pgrep -a ntpd                 # 应该能看到 -l 参数
 netstat -lnup | grep :123
 ```
 
-开源节流的理由：KMS 激活对时间敏感，客户端与服务器偏差超过 4 小时直接失败；内网机器统一向路由器校时，比各自去连公网 NTP 稳。
-
-## KMS 怎么用
-
-服务端在路由器上，端口 1688。客户端（Windows / Office）指过来就行：
-
-```bat
-:: Windows
-slmgr /skms kms.lan:1688
-slmgr /ato
-
-:: Office（管理员 cmd，路径按实际版本）
-cd C:\Program Files\Microsoft Office\Office16
-cscript ospp.vbs /sethst:kms.lan
-cscript ospp.vbs /act
-```
-
-`kms.lan` 由路由器 dnsmasq 直接答 `172.20.0.1`；不走 DNS 就直接写 `172.20.0.1:1688`。
-办公网那侧（`192.168.0.0/16`）用 `192.168.116.253:1688`，防火墙已经放行。
-
-看激活请求有没有进来：`logread -e vlmcsd | tail`。
-
-### LuCI 里的「服务 → KMS 激活」
-
-官方源里没有 `luci-app-vlmcsd`（`apk search vlmcsd` 是空的），vlmcsd 只是我们编的一个后台服务，所以默认没有菜单。这里自己写了一个轻量页面，随固件预置，四个文件加起来 5 KB 出头：
-
-| 文件 | 作用 |
-|---|---|
-| `etc/config/vlmcsd` | 配置：`enabled` / `listen` / `port` |
-| `etc/init.d/vlmcsd` | 从 uci 读参数启动，端口非法自动退回 1688 |
-| `www/luci-static/resources/view/vlmcsd/overview.js` | 页面：运行状态、累计连接数、最近日志、重启按钮、端口/监听地址设置 |
-| `usr/share/luci/menu.d/luci-app-vlmcsd.json` | 菜单项（服务 → KMS 激活，order 60） |
-| `usr/share/rpcd/acl.d/luci-app-vlmcsd.json` | ACL：`service.list`、`logread`、init 脚本 exec |
-
-状态查询走 procd 的 ubus `service` 对象（`ubus call service list '{"name":"vlmcsd","verbose":true}'`），不额外装 rpcd 模块；改端口/监听地址点「保存并应用」即触发 `reload_config`，靠 init 里的 `procd_add_reload_trigger "vlmcsd"` 用新参数重启，不用重启路由器。
+内网机器统一向路由器校时，比各自去连公网 NTP 稳，也省得每台机器各自解析公网域名。
 
 ## SFTP 传文件
 
@@ -265,9 +236,12 @@ uci commit luci && /etc/init.d/uhttpd restart
 ```sh
 ip -4 -o addr show | grep -v 127.0.0.1     # 三个地址对不对
 ip route get 10.85.200.99                  # 是否走 wan2
-ls /lib/modules/*/ | grep -c mt76          # 应该是 0，wifi 驱动确实没了
-logread -e proxy-mipsle | tail             # 代理二进制拉下来没有
-netstat -lntp | grep 1688                  # KMS 在听
+ls /lib/modules/*/ | grep -E 'mt7603e|mt76x2e'  # 两个无线驱动都在
+iw dev                                    # 两个 SSID 都起来了
+uci show wireless | grep -E 'ssid|disabled'     # disabled=0，SSID 是 TP-LINK_*
+logread -e proxy-mipsle | tail             # 内置二进制启动日志
+pgrep -af uuplugin                         # UU 种子二进制在跑（两个进程）
+ls /lib/modules/*/tun.ko                   # UU 的 TUN 驱动在
 netstat -lnup | grep :123                  # NTP 服务端在听
 tc -s qdisc show dev wan | head -3         # SQM 的 cake 挂上了
 ls -l /usr/lib/sftp-server                 # SFTP 子进程在（WinSCP 用得上）
@@ -277,26 +251,17 @@ curl -x http://cl:cl@172.20.0.1:1089 -sI https://www.baidu.com | head -1
 ## 目录
 
 ```
-.github/workflows/build.yml               SDK 工具链编 vlmcsd → ImageBuilder 出固件 → 内容校验
+.github/workflows/build.yml               ImageBuilder 出固件 → 内容校验
 files/etc/uci-defaults/99-newifi-custom   首启一次性配置
-files/etc/init.d/vlmcsd                   KMS 服务
-files/etc/init.d/proxy-mipsle             代理服务（下载 + 运行合一，二进制不落闪存）
+files/etc/init.d/proxy-mipsle             代理服务（直接用内置二进制）
+files/usr/bin/proxy-mipsle                代理二进制（CI 编进固件，~17MB）
+files/etc/init.d/uuplugin                 UU 主机加速服务（开机自启）
+files/etc/uu.conf                         UU 配置（log_level / version）
+files/usr/bin/uuplugin                    UU 种子二进制（CI 编进固件，5MB）
 files/usr/share/ucode/luci/*.uc           argon 主题的 ucode 模块（palette / branding）
 files/www/luci-static/resources/*.js      argon 主题的前端（菜单渲染、明暗模式、状态页卡片）
 files/usr/libexec/rpcd/luci.argon*        argon 主题的 rpcd 后端
-files/usr/bin/vlmcsd                      CI 里现编，不进版本库（.gitignore）
 ```
 
 `.gitattributes` 强制 LF。**shell 脚本被 checkout 成 CRLF 会直接跑挂**，别改成 `core.autocrlf=true` 那一套。
-`99-newifi-custom` / `vlmcsd` / `proxy-mipsle` 必须保持 `100755`。
-
-## vlmcsd 怎么编的
-
-不走它的 GNUmakefile —— 那玩意儿是 BSD make 语法，GNU make 进去会去调 `gmake`，Ubuntu runner 上没有这个命令，直接 command not found。改成直接列源码调交叉 gcc，参数对齐上游 `BASECFLAGS`：
-
-```
--D_CRYPTO_INTERNAL     自带 AES，不链接 openssl
--DFULL_INTERNAL_DATA   把 15085 字节完整 KMS 数据编进去 → 运行时不找 vlmcsd.kmd
-```
-
-编完硬校验四件事，任一不满足就让构建失败：ELF32、小端、`e_machine=8`(MIPS)、解释器是 musl；再查 KMS 数据的头尾各 32 字节确实在二进制里（防止数据没内嵌全，刷完开机才发现）。
+`99-newifi-custom` / `proxy-mipsle` / `uuplugin` 三个 init 脚本必须保持 `100755`。两个内置二进制（`proxy-mipsle`、`uuplugin`）在 `.gitattributes` 里标了 `binary`，绝不能被 LF 转换——CI 预检会逐个核对 sha256（`d71ffeb7…ff201ff`、`6f295492…df722b`）和 ELF 魔数，坏了直接构建失败。

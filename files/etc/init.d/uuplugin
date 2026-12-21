@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+#
+# UU 主机加速（网易 UU 路由器插件）
+#
+# 二进制 /usr/bin/uuplugin 是 CI 编进固件的种子（只读 squashfs），
+# 运行时它会按需把最新版解到 /tmp/uu/ 自己更新——那是它的内置机制，
+# 不影响这里：只要种子在，开机就能起，不用去 GitHub 下载 apk。
+#
+# 加速本身靠手机「UU 主机加速」App 登录网易账号后绑定路由器，
+# 插件侧没有 LuCI 页面，也不写死账号——绑定状态由 App 走云端下发。
+# 加速器二进制 / kmod-tun 由插件运行时按需加载，kmod-tun 已编进固件。
+
+START=99
+USE_PROCD=1
+
+start_service() {
+	mkdir -p /tmp/uu
+	procd_open_instance
+	procd_set_param command /usr/bin/uuplugin /etc/uu.conf
+	procd_close_instance
+}

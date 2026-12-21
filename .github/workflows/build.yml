@@ -13,10 +13,6 @@ env:
   TARGET: 'ramips'
   SUBTARGET: 'mt7621'
   PROFILE: 'd-team_newifi-d2'
-  SDK: 'openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64'
-  VLMCSD_REPO: 'https://github.com/Wind4/vlmcsd.git'
-  # 固定到 tag svn1113 的 commit，不跟 master 飘
-  VLMCSD_COMMIT: 'e599080486478e219cd065e141d6de050a450c27'
   PKGS: >-
     luci-ssl
     luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
@@ -24,8 +20,7 @@ env:
     openssh-sftp-server
     sqm-scripts luci-app-sqm luci-i18n-sqm-zh-cn
     tc-tiny ip-tiny kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
-    -wpad-basic-mbedtls
-    -kmod-mt7603 -kmod-mt76x2 -kmod-mac80211 -kmod-cfg80211
+    wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2 kmod-tun
     -kmod-usb3 -kmod-usb-ledtrig-usbport
     -ppp -ppp-mod-pppoe
     -odhcp6c -odhcpd-ipv6only
@@ -43,21 +38,33 @@ jobs:
       - name: 安装依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y zstd wget curl file python3 ca-certificates
+          sudo apt-get install -y zstd wget curl ca-certificates
 
       - name: 预检 —— 脚本语法 / 权限位 / 换行符
         run: |
           set -e
           for f in files/etc/uci-defaults/99-newifi-custom \
-                   files/etc/init.d/vlmcsd \
-                   files/etc/init.d/proxy-mipsle; do
+                   files/etc/init.d/proxy-mipsle \
+                   files/etc/init.d/uuplugin; do
             sh -n "$f"; echo "语法 OK: $f"
             test -x "$f" || { echo "!! $f 缺可执行位"; exit 1; }
             if grep -q $'\r' "$f"; then echo "!! $f 含 CRLF"; exit 1; fi
           done
-          if [ -e files/etc/vlmcsd.kmd ]; then
-            echo "!! 不该再有 vlmcsd.kmd（KMS 数据已内嵌）"; exit 1
-          fi
+          # 内置二进制：校验 sha256（防 gitattributes 把二进制按 LF 转换）、
+          # 可执行位和 ELF 魔数，坏了就别出固件——刷进去开机才发现更麻烦。
+          # 每个二进制的期望 sha256 写死在这里，换版本要同步改。
+          check_bin() { # $1=路径  $2=期望sha256
+            BIN="$1"
+            test -f "$BIN" || { echo "!! 缺 $BIN"; exit 1; }
+            test -x "$BIN" || { echo "!! $BIN 缺可执行位"; exit 1; }
+            echo "$2  $BIN" | sha256sum -c - \
+              || { echo "!! $BIN sha256 不符（可能被当文本转换过）"; exit 1; }
+            head -c4 "$BIN" | od -An -tx1 | grep -q '7f 45 4c 46' \
+              || { echo "!! $BIN 不是 ELF"; exit 1; }
+            echo "二进制 OK: $BIN"
+          }
+          check_bin files/usr/bin/proxy-mipsle d71ffeb758063af93fea0e0d69ec58b073516fd9859dcfb8bce84b8a6cf201ff
+          check_bin files/usr/bin/uuplugin 6f295492ac1485a02681422aa6d86676a4e44b2ecedc8b46592d0611ebdf722b
           # argon 主题是「模板 .ut + ucode 模块 + 前端 JS + rpcd」四件套，
           # 少任何一层编译期都发现不了，刷完才炸（吃过两次：palette 缺失 → web 500，
           # menu-argon.js 缺失 → 左侧菜单整块空白）。这里做静态闭合检查。
@@ -76,94 +83,6 @@ jobs:
               echo "模板 OK: $ut -> $j.js"
             done
           done
-
-      - name: 下载 OpenWrt SDK（要里面的 musl 交叉工具链）
-        run: |
-          set -euxo pipefail
-          exec > >(tee -a /tmp/build.log) 2>&1
-          URL="https://downloads.openwrt.org/releases/${OWRT_VER}/targets/${TARGET}/${SUBTARGET}/${SDK}.tar.zst"
-          echo "GET $URL"
-          wget -q "$URL"
-          tar --zstd -xf "${SDK}.tar.zst"
-          ls -d "${SDK}"/staging_dir/*/
-
-      - name: 交叉编译 vlmcsd（KMS 激活服务）
-        run: |
-          set -euxo pipefail
-          exec > >(tee -a /tmp/build.log) 2>&1
-
-          TOOLCHAIN=$(find "${SDK}/staging_dir" -maxdepth 1 -type d -name 'toolchain-*' | head -1)
-          test -n "$TOOLCHAIN"
-          # 后面要 cd 到源码目录，工具链必须用绝对路径，否则 exec 时找不到文件
-          TOOLCHAIN=$(realpath "$TOOLCHAIN")
-          CC=$(ls "$TOOLCHAIN"/bin/*-openwrt-linux-musl-gcc | head -1)
-          echo "TOOLCHAIN=$TOOLCHAIN"
-          echo "CC=$CC"
-          "$CC" -dumpmachine
-          "$CC" -v 2>&1 | grep -E '^Target:|^gcc version' || true
-
-          # 上游源码，按 tag 拉，落到固定 commit 才继续
-          rm -rf /tmp/vlmcsd-src && mkdir -p /tmp/vlmcsd-src
-          git -C /tmp/vlmcsd-src init -q
-          git -C /tmp/vlmcsd-src remote add origin "$VLMCSD_REPO"
-          git -C /tmp/vlmcsd-src fetch -q --depth 1 origin refs/tags/svn1113
-          git -C /tmp/vlmcsd-src checkout -q FETCH_HEAD
-          test "$(git -C /tmp/vlmcsd-src rev-parse HEAD)" = "$VLMCSD_COMMIT"
-          git -C /tmp/vlmcsd-src log --oneline -1
-
-          # 不用它的 GNUmakefile（BSD make 语法，GNU make 进去会去调 gmake）：
-          # 直接列源码调交叉 gcc，参数对齐上游 BASECFLAGS
-          #   _CRYPTO_INTERNAL     自带 AES，不链接 openssl
-          #   FULL_INTERNAL_DATA   把 15085 字节完整 KMS 数据编进去，运行时不需要 vlmcsd.kmd
-          cd /tmp/vlmcsd-src/src
-          "$CC" -Os -fno-strict-aliasing -fomit-frame-pointer \
-            -ffunction-sections -fdata-sections -Wall \
-            -D_CRYPTO_INTERNAL -DFULL_INTERNAL_DATA \
-            -o /tmp/vlmcsd.out \
-            vlmcsd.c kmsdata.c crypto.c crypto_internal.c kms.c endian.c \
-            output.c shared_globals.c helpers.c network.c rpc.c \
-            -Wl,--gc-sections -Wl,-s
-
-          ls -l /tmp/vlmcsd.out
-          file /tmp/vlmcsd.out
-
-      - name: 校验 vlmcsd 二进制（ELF 目标 / KMS 数据内嵌）
-        run: |
-          set -euo pipefail
-          exec > >(tee -a /tmp/build.log) 2>&1
-
-          python3 - <<'PY'
-          import struct
-
-          b = open('/tmp/vlmcsd.out', 'rb').read()
-          assert b[:4] == b'\x7fELF', 'not ELF'
-          assert b[4] == 1, 'not ELF32'
-          assert b[5] == 1, 'not little-endian'
-          e_type, e_machine = struct.unpack_from('<HH', b, 16)
-          assert e_type == 2, 'not executable'
-          assert e_machine == 8, 'not MIPS'
-
-          phoff, = struct.unpack_from('<I', b, 28)
-          phentsize, phnum = struct.unpack_from('<HH', b, 42)
-          interp = None
-          for i in range(phnum):
-              off = phoff + i * phentsize
-              ptype, poff, _va, _pa, filesz = struct.unpack_from('<IIIII', b, off)
-              if ptype == 3:
-                  interp = b[poff:poff + filesz].rstrip(b'\0').decode()
-          print('PT_INTERP =', interp)
-          assert interp is None or 'musl' in interp, 'interpreter is not musl'
-
-          head = bytes.fromhex('4b4d44000000020006010000030000001d000000ca0000000600000000000000')
-          tail = bytes.fromhex('205374616e646172642032303139004f666669636520576f7264203230313900')
-          assert head in b, 'KMS data head missing'
-          assert tail in b, 'KMS data tail missing'
-          print('size =', len(b), 'bytes, KMS data embedded')
-          assert 40000 < len(b) < 300000, 'size abnormal'
-          PY
-
-          install -D -m755 /tmp/vlmcsd.out "${GITHUB_WORKSPACE}/files/usr/bin/vlmcsd"
-          ls -l "${GITHUB_WORKSPACE}/files/usr/bin/vlmcsd"
 
       - name: 下载 ImageBuilder
         run: |
@@ -220,7 +139,8 @@ jobs:
           test -n "$ROOT"
           echo "ROOT=$ROOT"
           echo "--- 必须存在 ---"
-          for p in usr/bin/vlmcsd etc/init.d/vlmcsd etc/init.d/proxy-mipsle \
+          for p in etc/init.d/proxy-mipsle usr/bin/proxy-mipsle \
+                   etc/init.d/uuplugin usr/bin/uuplugin etc/uu.conf \
                    etc/uci-defaults/99-newifi-custom usr/bin/curl \
                    usr/lib/lua/luci/i18n/base.zh-cn.lmo \
                    usr/lib/lua/luci/i18n/firewall.zh-cn.lmo \
@@ -238,35 +158,41 @@ jobs:
                    etc/init.d/sqm usr/lib/sqm/piece_of_cake.qos \
                    etc/init.d/sysntpd usr/sbin/ntpd \
                    usr/lib/sftp-server \
-                   etc/config/vlmcsd \
-                   www/luci-static/resources/view/vlmcsd/overview.js \
-                   usr/share/luci/menu.d/luci-app-vlmcsd.json \
-                   usr/share/rpcd/acl.d/luci-app-vlmcsd.json \
                    www/luci-static/resources/view/network/sqm.js \
                    usr/share/luci/menu.d/luci-app-sqm.json; do
             test -e "$ROOT/$p" && echo "OK   $p" || { echo "!! 缺 $p"; exit 1; }
           done
+          echo "$(sha256sum "$ROOT/usr/bin/proxy-mipsle" | cut -d' ' -f1)  proxy-mipsle" | sha256sum -c - \
+            || { echo "!! 固件里的 proxy-mipsle sha256 不符"; exit 1; }
+          echo "$(sha256sum "$ROOT/usr/bin/uuplugin" | cut -d' ' -f1)  uuplugin" | sha256sum -c - \
+            || { echo "!! 固件里的 uuplugin sha256 不符"; exit 1; }
           # tc 是 alternatives 装到 /usr/libexec 的，按名字找更稳
           if find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | grep -q .; then
             echo "OK   tc ($(find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | head -1))"
           else
             echo "!! 缺 tc（SQM 干活要用）"; exit 1
           fi
-          for m in sch_cake ifb; do
+          for m in sch_cake ifb tun; do
             if find "$ROOT/lib/modules" -name "${m}.ko" | grep -q .; then
               echo "OK   kmod $m"
             else
               echo "!! 缺 kmod $m"; exit 1
             fi
           done
-          if test -e "$ROOT/etc/vlmcsd.kmd"; then echo "!! 多带了 vlmcsd.kmd"; exit 1; fi
-          echo "OK   无 kmd（数据内嵌）"
+          echo "--- wifi：必须存在 ---"
+          test -x "$ROOT/usr/sbin/hostapd" || { echo "!! 缺 hostapd（wifi AP 要用）"; exit 1; }
+          echo "OK   hostapd"
+          for m in mt7603e mt76x2e; do
+            if find "$ROOT/lib/modules" -name "${m}.ko" | grep -q .; then
+              echo "OK   kmod $m"
+            else
+              echo "!! 缺 kmod $m（wifi 双频驱动）"; exit 1
+            fi
+          done
           echo "--- 必须已剔除 ---"
-          for p in etc/init.d/wpad usr/sbin/wpa_supplicant usr/sbin/hostapd; do
+          for p in etc/init.d/wpad usr/sbin/wpa_supplicant; do
             if test -e "$ROOT/$p"; then echo "!! 还在: $p"; exit 1; else echo "GONE $p"; fi
           done
-          if ls "$ROOT"/lib/modules/*/mt76* >/dev/null 2>&1; then echo "!! wifi 驱动还在"; exit 1; fi
-          echo "GONE wifi 驱动"
           if ls "$ROOT"/lib/modules/*/ppp* >/dev/null 2>&1; then echo "!! ppp 还在"; exit 1; fi
           echo "GONE ppp"
           echo "--- 体积 ---"
@@ -284,7 +210,6 @@ jobs:
             echo "固件: $(ls -lh "$OUT_DIR"/*sysupgrade.bin | awk '{print $5"  "$9}')"
             echo "sha256: $(cut -d' ' -f1 /tmp/sum.txt 2>/dev/null)"
             echo "rootfs: $(du -sh "$ROOT" 2>/dev/null | cut -f1)"
-            echo "vlmcsd: $(ls -lh files/usr/bin/vlmcsd | awk '{print $5}')"
             echo "包: $PKGS"
           } > /tmp/build-info.txt
           cat /tmp/build-info.txt

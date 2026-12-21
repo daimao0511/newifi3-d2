@@ -12,3 +12,7 @@
 *.woff2 binary
 *.ttf binary
 *.otf binary
+
+# 内置二进制：绝不能被 text=auto 按 LF 转换，否则刷进去直接坏
+files/usr/bin/proxy-mipsle binary
+files/usr/bin/uuplugin binary
