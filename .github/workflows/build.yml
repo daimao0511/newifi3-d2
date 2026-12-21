@@ -21,11 +21,12 @@ env:
     curl ca-bundle bash
     openssh-sftp-server
     sqm-scripts luci-app-sqm luci-i18n-sqm-zh-cn
-    tc-tiny ip-tiny kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
+    # ip-full 同时满足 SQM 的 ip 依赖和 OpenClash 的要求；不能和 ip-tiny 共存
+    tc-tiny ip-full kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
     wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2
     luci-app-openclash luci-compat
     -dnsmasq dnsmasq-full
-    ip-full unzip ruby ruby-yaml
+    unzip ruby ruby-yaml
     kmod-tun kmod-inet-diag kmod-nft-tproxy
     -kmod-usb3 -kmod-usb-ledtrig-usbport
     -ppp -ppp-mod-pppoe
