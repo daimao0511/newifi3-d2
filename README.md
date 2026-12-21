@@ -41,7 +41,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | `wpad-basic-mbedtls` | ~950 KB | hostapd，AP 模式必须 |
 | `kmod-mt7603` `kmod-mt76x2` | ~1.4 MB | MT7621 板载 MT7603E(2.4G) + MT7612E(5G) 双频驱动 |
 
-留着 wifi 是手机/笔记本直接连路由器用。首启脚本配成双频 AP，SSID 走 TP-LINK 默认格式（`TP-LINK_<MAC后4位>` / `TP-LINK_5G_<MAC后4位>`），统一密码 `19980511`。CI 硬校验：`hostapd` 和 `mt7603e`/`mt76x2e` 两个驱动模块必须在镜像里，缺了直接构建失败；`ppp` 必须不在（`wpa_supplicant` 随 wpad 一起在，属正常）。
+留着 wifi 是手机/笔记本直接连路由器用。首启脚本配成双频 AP，SSID 固定为 `TP-LINK_3F`（2.4G）/ `TP-LINK_3F7G`（5G），统一密码 `19980511`。CI 硬校验：`hostapd` 和 `mt7603e`/`mt76x2e` 两个驱动模块必须在镜像里，缺了直接构建失败；`ppp` 必须不在（`wpa_supplicant` 随 wpad 一起在，属正常）。
 
 ### 预置的配置
 
@@ -58,7 +58,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | OpenClash | `openclash.config.small_flash_memory='1'`（内核 / 规则集 / 缓存都走 `/tmp`）。服务默认不启用（`enable=0`）：刷完进「服务 → OpenClash」导入订阅或上传配置后再点启动；首次启动会自动把 Mihomo mipsle 内核下到 `/tmp/etc/openclash/core/clash_meta`，不要手动把内核放 `/etc/openclash/core/`（那是闪存路径，会顶爆 overlay） |
 | SQM 整形 | `wan` 上跑 cake，下行 `100000` / 上行 `100000` kbit/s（激进模式，按线路上限 100M 设），进出双向 |
 | NTP 服务端 | `enable_server=1`，上游换 `ntp.aliyun.com` / `ntp.tencent.com` / `ntp.ntsc.ac.cn` |
-| wifi | 双频 AP：`TP-LINK_<MAC后4位>`（2.4G）+ `TP-LINK_5G_<MAC后4位>`（5G），统一密码 `19980511`，`country=CN` |
+| wifi | 双频 AP：`TP-LINK_3F`（2.4G）+ `TP-LINK_3F7G`（5G），统一密码 `19980511`，`country=CN` |
 | root 密码 | 空密码时设成 `password`（已有密码不覆盖），dropbear 显式开密码认证 |
 | 软件源 | `downloads.openwrt.org` → `mirrors.ustc.edu.cn/openwrt` |
 

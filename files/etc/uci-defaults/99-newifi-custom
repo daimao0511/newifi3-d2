@@ -164,8 +164,8 @@ uci commit system
 /etc/init.d/sysntpd restart >/dev/null 2>&1
 
 # ---------------- wifi：双频开启，SSID 模仿 TP-LINK ----------------
-# 默认生成双频 AP：SSID 走 TP-LINK 默认格式（TP-LINK_<MAC后4位> /
-# TP-LINK_5G_<MAC后4位>），统一密码 19980511。
+# 默认生成双频 AP：SSID 固定 TP-LINK_3F（2.4G）/ TP-LINK_3F7G（5G），
+# 统一密码 19980511。
 # 固件已编进 kmod-mt7603（2.4G）+ kmod-mt76x2（5G）+ wpad-basic-mbedtls。
 # ImageBuilder 打包时未必带 /etc/config/wireless，首启这里先探测生成，再按
 # 频段分别设 SSID/密码。path 交给 wifi detect 自动填，不手写 PCI 地址——
@@ -180,11 +180,10 @@ if ! uci -q get wireless.radio0 >/dev/null 2>&1 && ! uci -q get wireless.radio1 
 	fi
 fi
 
-# TP-LINK 默认 SSID = TP-LINK_<MAC后四位> / TP-LINK_5G_<MAC后四位>
-# 用 br-lan 的 MAC（首启一定在），保留配置刷机时 SSID 稳定不变。
-MAC="$(cat /sys/class/net/br-lan/address 2>/dev/null | tr -d ':')"
-SUFFIX="$(printf '%s' "$MAC" | tail -c 4 | tr 'a-f' 'A-F')"
-[ -n "$SUFFIX" ] || SUFFIX='0000'
+# TP-LINK 默认 SSID，后缀固定不随 MAC 变：
+#   2.4G = TP-LINK_3F     5G = TP-LINK_3F7G
+# 不读 br-lan MAC：首启脚本跑在 network 起来之前，br-lan 还不存在，
+# 之前取到空值落成了 TP-LINK_0000 / TP-LINK_5G_0000。
 WIFI_PASS='19980511'
 
 for radio in radio0 radio1; do
@@ -208,13 +207,15 @@ for radio in radio0 radio1; do
 		uci set "wireless.$radio.band=5g"
 		uci set "wireless.$radio.channel=auto"
 		uci set "wireless.$radio.htmode=VHT80"
-		SSID="TP-LINK_5G_$SUFFIX"
+		SSID="TP-LINK_3F7G"
 	else
 		uci set "wireless.$radio.band=2g"
 		uci set "wireless.$radio.channel=auto"
 		uci set "wireless.$radio.htmode=HT20"
-		SSID="TP-LINK_$SUFFIX"
+		SSID="TP-LINK_3F"
 	fi
+	# radio 和 wifi-iface 两处都要显式打开：wifi detect 生成的缺省配置
+	# 会带 disabled '1'，只改 radio 不开 iface 的话 SSID 广播不出来
 	uci set "wireless.$radio.disabled=0"
 	uci set "wireless.$radio.country=CN"
 
@@ -239,6 +240,7 @@ for radio in radio0 radio1; do
 	uci set "wireless.$iface.ssid=$SSID"
 	uci set "wireless.$iface.encryption=psk2"
 	uci set "wireless.$iface.key=$WIFI_PASS"
+	uci -q delete "wireless.$iface.disabled"
 done
 uci commit wireless
 
