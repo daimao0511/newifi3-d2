@@ -10,7 +10,7 @@
 #   4) 4 条静态路由经 192.168.116.250
 #   5) 防火墙 wan 区纳入 wan2，放行 1089 / 123
 #   6) 代理服务自启
-#   7) UU 主机加速自启（二进制内置，手机 App 绑定）
+#   7) OpenClash 默认小闪存模式（内核 / 规则集运行时放 /tmp）
 #   8) SQM 整形（cake）、NTP 服务端
 #   9) wifi 双频开启（SSID 模仿 TP-LINK，密码 19980511）、apk 源换国内镜像
 #
@@ -108,15 +108,17 @@ if [ -x /etc/init.d/proxy-mipsle ]; then
 	/etc/init.d/proxy-mipsle start &
 fi
 
-# ---------------- UU 主机加速自启 ----------------
-# 二进制 /usr/bin/uuplugin 已编进固件（只读 squashfs），init 脚本在
-# /etc/init.d/uuplugin。这里只做 enable + start；插件自身会按需把最新版
-# 解到 /tmp/uu/ 更新，绑定靠手机「UU 主机加速」App 登录网易账号完成。
-# 此刻网络可能还没起来，起不来没关系——它不是 respawn 服务，
-# 但固件里的二进制一直在，下次开机或 App 触发时照常拉起。
-if [ -x /etc/init.d/uuplugin ] && [ -x /usr/bin/uuplugin ]; then
-	/etc/init.d/uuplugin enable
-	/etc/init.d/uuplugin start >/dev/null 2>&1
+# ---------------- OpenClash 默认小闪存模式 ----------------
+# 本机 rootfs_data 只有 17.8MB，OpenClash 插件本体 + Ruby 运行时进 squashfs 后
+# overlay 只剩几 MB，Mihomo 内核（mipsle 压缩后 ~19MB）和 GeoSite/GeoIP 放闪存
+# 根本放不下。小闪存模式把内核、GeoSite/GeoIP、Country.mmdb、rule_provider、
+# cache.db、history 全搬到 /tmp（tmpfs，215MB），重启后按需重新下载到内存盘。
+# 默认只改开关，不自动启用服务（enable 保持 0）：先进 LuCI → 服务 → OpenClash
+# 导入订阅/配置，再点启动，避免空配置开机反复报错。
+if [ -f /etc/config/openclash ]; then
+	uci -q set openclash.config.small_flash_memory='1'
+	uci -q commit openclash
+	logger -t 99-newifi-custom "openclash small_flash_memory=1"
 fi
 
 # ---------------- SQM 智能整形（cake） ----------------
@@ -162,6 +164,8 @@ uci commit system
 /etc/init.d/sysntpd restart >/dev/null 2>&1
 
 # ---------------- wifi：双频开启，SSID 模仿 TP-LINK ----------------
+# 默认生成双频 AP：SSID 走 TP-LINK 默认格式（TP-LINK_<MAC后4位> /
+# TP-LINK_5G_<MAC后4位>），统一密码 19980511。
 # 固件已编进 kmod-mt7603（2.4G）+ kmod-mt76x2（5G）+ wpad-basic-mbedtls。
 # ImageBuilder 打包时未必带 /etc/config/wireless，首启这里先探测生成，再按
 # 频段分别设 SSID/密码。path 交给 wifi detect 自动填，不手写 PCI 地址——

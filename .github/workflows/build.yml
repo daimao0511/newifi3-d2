@@ -13,15 +13,20 @@ env:
   TARGET: 'ramips'
   SUBTARGET: 'mt7621'
   PROFILE: 'd-team_newifi-d2'
+  OPENCLASH_VER: '0.48.002'
+  OPENCLASH_SHA256: 'f7ebbd43f9be15c5e6df26e5d0c03d50d0bb8f7fa4cc0d2c2bf048b08c0b155b'
   PKGS: >-
     luci-ssl
     luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
-    curl ca-bundle
+    curl ca-bundle bash
     openssh-sftp-server
     sqm-scripts luci-app-sqm luci-i18n-sqm-zh-cn
     tc-tiny ip-tiny kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
-    wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2 kmod-tun
-    kmod-nf-conntrack-netlink
+    wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2
+    luci-app-openclash luci-compat
+    -dnsmasq dnsmasq-full
+    ip-full unzip ruby ruby-yaml
+    kmod-tun kmod-inet-diag kmod-nft-tproxy
     -kmod-usb3 -kmod-usb-ledtrig-usbport
     -ppp -ppp-mod-pppoe
     -odhcp6c -odhcpd-ipv6only
@@ -45,12 +50,15 @@ jobs:
         run: |
           set -e
           for f in files/etc/uci-defaults/99-newifi-custom \
-                   files/etc/init.d/proxy-mipsle \
-                   files/etc/init.d/uuplugin; do
+                   files/etc/init.d/proxy-mipsle; do
             sh -n "$f"; echo "语法 OK: $f"
             test -x "$f" || { echo "!! $f 缺可执行位"; exit 1; }
             if grep -q $'\r' "$f"; then echo "!! $f 含 CRLF"; exit 1; fi
           done
+          # OpenClash 小闪存模式必须默认打开（内核 / GeoSite 才走 /tmp 内存盘）
+          grep -q "openclash.config.small_flash_memory='1'" files/etc/uci-defaults/99-newifi-custom \
+            || { echo "!! 99-newifi-custom 没把 openclash.config.small_flash_memory 设成 1"; exit 1; }
+          echo "OpenClash 小闪存默认值 OK"
           # 内置二进制：校验 sha256（防 gitattributes 把二进制按 LF 转换）、
           # 可执行位和 ELF 魔数，坏了就别出固件——刷进去开机才发现更麻烦。
           # 每个二进制的期望 sha256 写死在这里，换版本要同步改。
@@ -65,7 +73,6 @@ jobs:
             echo "二进制 OK: $BIN"
           }
           check_bin files/usr/bin/proxy-mipsle d71ffeb758063af93fea0e0d69ec58b073516fd9859dcfb8bce84b8a6cf201ff
-          check_bin files/usr/bin/uuplugin 6f295492ac1485a02681422aa6d86676a4e44b2ecedc8b46592d0611ebdf722b
           # argon 主题是「模板 .ut + ucode 模块 + 前端 JS + rpcd」四件套，
           # 少任何一层编译期都发现不了，刷完才炸（吃过两次：palette 缺失 → web 500，
           # menu-argon.js 缺失 → 左侧菜单整块空白）。这里做静态闭合检查。
@@ -93,6 +100,20 @@ jobs:
           wget -q "https://downloads.openwrt.org/releases/${OWRT_VER}/targets/${TARGET}/${SUBTARGET}/${IB}.tar.zst"
           tar --zstd -xf "${IB}.tar.zst"
           echo "IB_DIR=${IB}" >> "$GITHUB_ENV"
+
+      - name: 下载 OpenClash 安装包（apk）
+        run: |
+          set -euxo pipefail
+          APK="/tmp/luci-app-openclash-${OPENCLASH_VER}.apk"
+          URL="https://github.com/vernesong/OpenClash/releases/download/v${OPENCLASH_VER}/luci-app-openclash-${OPENCLASH_VER}.apk"
+          curl -fL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 300 "$URL" -o "$APK"
+          echo "${OPENCLASH_SHA256}  $APK" | sha256sum -c - \
+            || { echo "!! OpenClash apk sha256 不符"; exit 1; }
+          # ImageBuilder 的 packages/ 目录放本地 apk：每次 make image 前自动重建
+          # packages.adb 索引，PACKAGES 里直接写包名就能装，不需要额外 feed。
+          mkdir -p "$IB_DIR/packages"
+          cp "$APK" "$IB_DIR/packages/"
+          ls -lh "$IB_DIR/packages/"
 
       - name: 校验 profile
         run: |
@@ -141,8 +162,12 @@ jobs:
           echo "ROOT=$ROOT"
           echo "--- 必须存在 ---"
           for p in etc/init.d/proxy-mipsle usr/bin/proxy-mipsle \
-                   etc/init.d/uuplugin usr/bin/uuplugin etc/uu.conf \
                    etc/uci-defaults/99-newifi-custom usr/bin/curl \
+                   etc/config/openclash etc/init.d/openclash \
+                   usr/share/openclash/openclash_core.sh \
+                   usr/lib/lua/luci/controller/openclash.lua \
+                   www/luci-static/resources/openclash/js/cm6.min.js \
+                   usr/bin/ruby usr/bin/bash usr/sbin/dnsmasq \
                    usr/lib/lua/luci/i18n/base.zh-cn.lmo \
                    usr/lib/lua/luci/i18n/firewall.zh-cn.lmo \
                    www/luci-static/argon/css/cascade.css \
@@ -169,19 +194,23 @@ jobs:
           # 而且等于自己校验自己，完全没意义。
           echo "d71ffeb758063af93fea0e0d69ec58b073516fd9859dcfb8bce84b8a6cf201ff  $ROOT/usr/bin/proxy-mipsle" | sha256sum -c - \
             || { echo "!! 固件里的 proxy-mipsle sha256 不符"; exit 1; }
-          echo "6f295492ac1485a02681422aa6d86676a4e44b2ecedc8b46592d0611ebdf722b  $ROOT/usr/bin/uuplugin" | sha256sum -c - \
-            || { echo "!! 固件里的 uuplugin sha256 不符"; exit 1; }
+          # OpenClash 依赖链：Ruby 解释器 + 运行时库必须在（装 apk 时靠依赖解析带入，这里防漏）
+          if [ -x "$ROOT/usr/bin/ruby" ] && find "$ROOT/usr/lib" -maxdepth 2 -name 'libruby*.so*' | grep -q .; then
+            echo "OK   ruby ($(find "$ROOT/usr/lib" -maxdepth 2 -name 'libruby*.so*' | head -1))"
+          else
+            echo "!! 缺 ruby / libruby（OpenClash 的配置解析靠它）"; exit 1
+          fi
           # tc 是 alternatives 装到 /usr/libexec 的，按名字找更稳
           if find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | grep -q .; then
             echo "OK   tc ($(find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | head -1))"
           else
             echo "!! 缺 tc（SQM 干活要用）"; exit 1
           fi
-          for m in sch_cake ifb tun nf_conntrack_netlink; do
+          for m in sch_cake ifb tun nft_tproxy inet_diag; do
             if find "$ROOT/lib/modules" -name "${m}.ko" | grep -q .; then
               echo "OK   kmod $m"
             else
-              echo "!! 缺 kmod $m（UU 靠它发现局域网主机，缺了 App 里看不到设备）"; exit 1
+              echo "!! 缺 kmod $m（OpenClash 透明代理/TUN 要用）"; exit 1
             fi
           done
           echo "--- wifi：必须存在 ---"
@@ -200,6 +229,11 @@ jobs:
           # 这两个现在是"必须存在"的一部分，不能再当剔除项校验。
           if ls "$ROOT"/lib/modules/*/ppp* >/dev/null 2>&1; then echo "!! ppp 还在"; exit 1; fi
           echo "GONE ppp"
+          # UU 已彻底移除：二进制 / init / 配置任何一个残留都算失败
+          for p in usr/bin/uuplugin etc/init.d/uuplugin etc/uu.conf; do
+            if [ -e "$ROOT/$p" ] || [ -L "$ROOT/$p" ]; then echo "!! UU 残留: $p"; exit 1; fi
+          done
+          echo "GONE uuplugin"
           echo "--- 体积 ---"
           du -sh "$ROOT"
           du -sk "$ROOT"/* 2>/dev/null | sort -n | tail -12
@@ -215,6 +249,7 @@ jobs:
             echo "固件: $(ls -lh "$OUT_DIR"/*sysupgrade.bin | awk '{print $5"  "$9}')"
             echo "sha256: $(cut -d' ' -f1 /tmp/sum.txt 2>/dev/null)"
             echo "rootfs: $(du -sh "$ROOT" 2>/dev/null | cut -f1)"
+            echo "OpenClash: v${OPENCLASH_VER}（small_flash_memory=1，内核/规则集运行时放 /tmp）"
             echo "包: $PKGS"
           } > /tmp/build-info.txt
           cat /tmp/build-info.txt
