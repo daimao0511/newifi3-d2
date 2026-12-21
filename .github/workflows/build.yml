@@ -194,9 +194,9 @@ jobs:
             fi
           done
           echo "--- 必须已剔除 ---"
-          for p in etc/init.d/wpad usr/sbin/wpa_supplicant; do
-            if test -e "$ROOT/$p"; then echo "!! 还在: $p"; exit 1; else echo "GONE $p"; fi
-          done
+          # wpad-basic-mbedtls 已加回（wifi 要用），它提供 /etc/init.d/wpad
+          # 和 /usr/sbin/wpa_supplicant（wpad 是 hostapd + supplicant 合一包），
+          # 这两个现在是"必须存在"的一部分，不能再当剔除项校验。
           if ls "$ROOT"/lib/modules/*/ppp* >/dev/null 2>&1; then echo "!! ppp 还在"; exit 1; fi
           echo "GONE ppp"
           echo "--- 体积 ---"

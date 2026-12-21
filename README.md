@@ -40,7 +40,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | `wpad-basic-mbedtls` | ~950 KB | hostapd，AP 模式必须 |
 | `kmod-mt7603` `kmod-mt76x2` | ~1.4 MB | MT7621 板载 MT7603E(2.4G) + MT7612E(5G) 双频驱动 |
 
-留着 wifi 是为了手机能连路由器、给 UU 主机加速 App 绑定用。首启脚本配成双频 AP，SSID 走 TP-LINK 默认格式（`TP-LINK_<MAC后4位>` / `TP-LINK_5G_<MAC后4位>`），统一密码 `19980511`。CI 硬校验：`hostapd` 和 `mt7603e`/`mt76x2e` 两个驱动模块必须在镜像里，缺了直接构建失败；`ppp`/`wpa_supplicant` 必须不在。
+留着 wifi 是为了手机能连路由器、给 UU 主机加速 App 绑定用。首启脚本配成双频 AP，SSID 走 TP-LINK 默认格式（`TP-LINK_<MAC后4位>` / `TP-LINK_5G_<MAC后4位>`），统一密码 `19980511`。CI 硬校验：`hostapd` 和 `mt7603e`/`mt76x2e` 两个驱动模块必须在镜像里，缺了直接构建失败；`ppp` 必须不在（`wpa_supplicant` 随 wpad 一起在，属正常）。
 
 ### 预置的配置
 
