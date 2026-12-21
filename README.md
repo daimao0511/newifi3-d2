@@ -23,6 +23,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | `iptables-nft` + `iptables-mod-ipopt` | `sqm-scripts` 的硬依赖（`piece_of_cake` 本身不调 iptables，但包定义里写了） |
 | `busybox ntpd`（自带） | **NTP 服务端**，监听 `123/udp`，内网机器统一向路由器校时 |
 | `kmod-tun` | UU 加速器建 TUN 隧道要用（53 KB） |
+| `kmod-nf-conntrack-netlink` | **UU 发现局域网主机的关键**。UU 读 netfilter 连接跟踪（dhcp/arp/DNS 流量）识别设备，缺这个模块 App 里看不到任何主机。精简固件默认剔了它，必须显式加回 |
 | `files/usr/bin/uuplugin`（内置） | **UU 主机加速种子二进制**（5 MB，CI 编进 squashfs）。运行时它自己按需把最新版解到 `/tmp/uu/` 更新，不依赖开机下载 apk |
 
 ### 剔掉的（约省 0.55 MB）
@@ -54,7 +55,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | 4 条静态路由 | 见下，全部经 `192.168.116.250` |
 | 防火墙 | `wan` 区纳入 `wan2`；放行 `tcp/1089`、`udp/123`，`src_ip 192.168.0.0/16`；**关掉 flow offloading**（它和 SQM 互斥） |
 | 代理服务 | `/etc/init.d/proxy-mipsle`，二进制内置在 `/usr/bin/proxy-mipsle`（只读 squashfs），开机直接跑 `0.0.0.0:1089`，不下载；固件里缺这个二进制就报错退出 |
-| UU 主机加速 | `/etc/init.d/uuplugin`，种子二进制内置在 `/usr/bin/uuplugin`，开机自启；**无 LuCI 页面**，靠手机「UU 主机加速」App 登录网易账号绑定路由器，绑定状态云端下发 |
+| UU 主机加速 | `/etc/init.d/uuplugin`，种子二进制内置在 `/usr/bin/uuplugin`，开机自启；**无 LuCI 页面**，靠手机「UU 主机加速」App 登录网易账号绑定路由器，绑定状态云端下发。发现主机依赖 `nf_conntrack_netlink` 模块（init 里显式 modprobe），只识别游戏机（PS/Xbox/NS）与 PC，PC/手机加速建议直接用 UU 客户端 |
 | SQM 整形 | `wan` 上跑 cake，下行 `100000` / 上行 `100000` kbit/s（激进模式，按线路上限 100M 设），进出双向 |
 | NTP 服务端 | `enable_server=1`，上游换 `ntp.aliyun.com` / `ntp.tencent.com` / `ntp.ntsc.ac.cn` |
 | wifi | 双频 AP：`TP-LINK_<MAC后4位>`（2.4G）+ `TP-LINK_5G_<MAC后4位>`（5G），统一密码 `19980511`，`country=CN` |
@@ -242,6 +243,7 @@ uci show wireless | grep -E 'ssid|disabled'     # disabled=0，SSID 是 TP-LINK_
 logread -e proxy-mipsle | tail             # 内置二进制启动日志
 pgrep -af uuplugin                         # UU 种子二进制在跑（两个进程）
 ls /lib/modules/*/tun.ko                   # UU 的 TUN 驱动在
+lsmod | grep conntrack_netlink             # UU 发现主机靠它，缺了 App 看不到设备
 netstat -lnup | grep :123                  # NTP 服务端在听
 tc -s qdisc show dev wan | head -3         # SQM 的 cake 挂上了
 ls -l /usr/lib/sftp-server                 # SFTP 子进程在（WinSCP 用得上）

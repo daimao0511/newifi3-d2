@@ -21,6 +21,7 @@ env:
     sqm-scripts luci-app-sqm luci-i18n-sqm-zh-cn
     tc-tiny ip-tiny kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
     wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2 kmod-tun
+    kmod-nf-conntrack-netlink
     -kmod-usb3 -kmod-usb-ledtrig-usbport
     -ppp -ppp-mod-pppoe
     -odhcp6c -odhcpd-ipv6only
@@ -176,11 +177,11 @@ jobs:
           else
             echo "!! 缺 tc（SQM 干活要用）"; exit 1
           fi
-          for m in sch_cake ifb tun; do
+          for m in sch_cake ifb tun nf_conntrack_netlink; do
             if find "$ROOT/lib/modules" -name "${m}.ko" | grep -q .; then
               echo "OK   kmod $m"
             else
-              echo "!! 缺 kmod $m"; exit 1
+              echo "!! 缺 kmod $m（UU 靠它发现局域网主机，缺了 App 里看不到设备）"; exit 1
             fi
           done
           echo "--- wifi：必须存在 ---"
