@@ -162,9 +162,13 @@ jobs:
                    usr/share/luci/menu.d/luci-app-sqm.json; do
             test -e "$ROOT/$p" && echo "OK   $p" || { echo "!! 缺 $p"; exit 1; }
           done
-          echo "$(sha256sum "$ROOT/usr/bin/proxy-mipsle" | cut -d' ' -f1)  proxy-mipsle" | sha256sum -c - \
+          # 校验固件里内置的二进制 == 仓库原件（防 ImageBuilder 打包时损坏）。
+          # 必须写「期望 hash + 完整路径」喂给 sha256sum -c，不能在左边现算 hash、
+          # 右边写裸文件名——那样 sha256sum 会去 cwd 找裸文件名，必然失败，
+          # 而且等于自己校验自己，完全没意义。
+          echo "d71ffeb758063af93fea0e0d69ec58b073516fd9859dcfb8bce84b8a6cf201ff  $ROOT/usr/bin/proxy-mipsle" | sha256sum -c - \
             || { echo "!! 固件里的 proxy-mipsle sha256 不符"; exit 1; }
-          echo "$(sha256sum "$ROOT/usr/bin/uuplugin" | cut -d' ' -f1)  uuplugin" | sha256sum -c - \
+          echo "6f295492ac1485a02681422aa6d86676a4e44b2ecedc8b46592d0611ebdf722b  $ROOT/usr/bin/uuplugin" | sha256sum -c - \
             || { echo "!! 固件里的 uuplugin sha256 不符"; exit 1; }
           # tc 是 alternatives 装到 /usr/libexec 的，按名字找更稳
           if find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | grep -q .; then
