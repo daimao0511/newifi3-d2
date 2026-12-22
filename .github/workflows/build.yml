@@ -85,6 +85,14 @@ jobs:
               || { echo "!! 99-newifi-custom 缺少: $kv"; exit 1; }
           done
           echo "DHCP 地址池/顺序分配/固定租约 OK"
+          # wifi SSID：2.4G = TP-LINK_3F7G，5G = TP-LINK_3F7G_5G（TP-LINK 格式，原名后加 _5G）
+          for kv in \
+            'SSID="TP-LINK_3F7G"' \
+            'SSID="TP-LINK_3F7G_5G"'; do
+            grep -Fq "$kv" files/etc/uci-defaults/99-newifi-custom \
+              || { echo "!! 99-newifi-custom 缺少: $kv"; exit 1; }
+          done
+          echo "wifi SSID OK"
           # 内置二进制：校验 sha256（防 gitattributes 把二进制按 LF 转换）、
           # 可执行位和 ELF 魔数，坏了就别出固件——刷进去开机才发现更麻烦。
           # 每个二进制的期望 sha256 写死在这里，换版本要同步改。

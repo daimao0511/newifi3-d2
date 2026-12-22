@@ -41,7 +41,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | `wpad-basic-mbedtls` | ~950 KB | hostapd，AP 模式必须 |
 | `kmod-mt7603` `kmod-mt76x2` | ~1.4 MB | MT7621 板载 MT7603E(2.4G) + MT7612E(5G) 双频驱动 |
 
-留着 wifi 是手机/笔记本直接连路由器用。首启脚本配成双频 AP，SSID 固定为 `TP-LINK_3F`（2.4G）/ `TP-LINK_3F7G`（5G），统一密码 `19980511`。CI 硬校验：`hostapd` 和 `mt7603e`/`mt76x2e` 两个驱动模块必须在镜像里，缺了直接构建失败；`ppp` 必须不在（`wpa_supplicant` 随 wpad 一起在，属正常）。
+留着 wifi 是手机/笔记本直接连路由器用。首启脚本配成双频 AP，按 TP-LINK 惯例分频段：SSID `TP-LINK_3F7G`（2.4G）/ `TP-LINK_3F7G_5G`（5G，原名后加 `_5G`），统一密码 `19980511`。CI 硬校验：`hostapd` 和 `mt7603e`/`mt76x2e` 两个驱动模块必须在镜像里，缺了直接构建失败；`ppp` 必须不在（`wpa_supplicant` 随 wpad 一起在，属正常）。
 
 ### 预置的配置
 
@@ -58,7 +58,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | OpenClash | `small_flash_memory='1'`（内核 / 规则集 / 缓存都走 `/tmp`）+ `enable='1'`，开机由镜像自带的 `/etc/rc.d/S99openclash` 在 S20network 之后自动拉起。**内核拉取默认走加速**：`github_address_mod='https://cdn.jsdelivr.net/'`（版本检查 + `clash-linux-mipsle-softfloat.tar.gz` 都走 jsDelivr CDN，不直连 GitHub），`core_version='linux-mipsle-softfloat'` 写死防下错架构。订阅在线地址内置在 `config_subscribe`：name `clash_daimao_qzz`、address `https://clash.daimao.qzz.io:8890/s/d9dbfa78a7f7b2bb307b983e.yaml`、UA `clash-verge/v2.4.5`、`sub_convert=0`；`config_path` 指 `/etc/openclash/config/clash_daimao_qzz.yaml`。**固件里没有订阅 yaml（CI 不拉订阅内容）**：OpenClash 启动时 `config_choose` 发现该 yaml 不存在，会按内置地址在线拉取（约 12 KB，落到 overlay）后自动重启生效。首次启动还会把 Mihomo mipsle 内核下到 `/tmp/etc/openclash/core/clash_meta`（约 19 MB），不要手动把内核放 `/etc/openclash/core/`（那是闪存路径，会顶爆 overlay） |
 | SQM 整形 | `wan` 上跑 cake，下行 `100000` / 上行 `100000` kbit/s（激进模式，按线路上限 100M 设），进出双向 |
 | NTP 服务端 | `enable_server=1`，上游换 `ntp.aliyun.com` / `ntp.tencent.com` / `ntp.ntsc.ac.cn` |
-| wifi | 双频 AP：`TP-LINK_3F`（2.4G）+ `TP-LINK_3F7G`（5G），统一密码 `19980511`，`country=CN` |
+| wifi | 双频 AP：`TP-LINK_3F7G`（2.4G）+ `TP-LINK_3F7G_5G`（5G），统一密码 `19980511`，`country=CN` |
 | root 密码 | 空密码时设成 `password`（已有密码不覆盖），dropbear 显式开密码认证 |
 | 软件源 | `downloads.openwrt.org` → `mirrors.ustc.edu.cn/openwrt` |
 
