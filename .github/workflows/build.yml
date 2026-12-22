@@ -13,22 +13,16 @@ env:
   TARGET: 'ramips'
   SUBTARGET: 'mt7621'
   PROFILE: 'd-team_newifi-d2'
-  OPENCLASH_VER: '0.48.002'
-  OPENCLASH_SHA256: 'f7ebbd43f9be15c5e6df26e5d0c03d50d0bb8f7fa4cc0d2c2bf048b08c0b155b'
   # 注意：PKGS 是 YAML 折叠块，块内不能写 # 注释，否则注释会被当成包名传给 ImageBuilder。
-  # 用 ip-full 替代 ip-tiny：SQM 和 OpenClash 的 ip 依赖都能满足，且两者不能共存。
+  # 用 ip-full 替代 ip-tiny：SQM 要用，且两者不能共存。
   PKGS: >-
     luci-ssl
     luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
-    curl ca-bundle bash
+    curl ca-bundle
     openssh-sftp-server
     sqm-scripts luci-app-sqm luci-i18n-sqm-zh-cn
     tc-tiny ip-full kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
     wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2
-    luci-app-openclash luci-compat
-    -dnsmasq dnsmasq-full
-    unzip ruby ruby-yaml
-    kmod-tun kmod-inet-diag kmod-nft-tproxy
     -kmod-usb3 -kmod-usb-ledtrig-usbport
     -ppp -ppp-mod-pppoe
     -odhcp6c -odhcpd-ipv6only
@@ -57,23 +51,6 @@ jobs:
             test -x "$f" || { echo "!! $f 缺可执行位"; exit 1; }
             if grep -q $'\r' "$f"; then echo "!! $f 含 CRLF"; exit 1; fi
           done
-          # OpenClash：小闪存模式 + 内置订阅在线地址（只写地址，不在构建期拉订阅 yaml）
-          # 逐项 grep -F 固定串匹配；地址明文写死在首启脚本里，固件里不带订阅内容
-          for kv in \
-            "openclash.config.enable='1'" \
-            "openclash.config.small_flash_memory='1'" \
-            "openclash.config.core_version='linux-mipsle-softfloat'" \
-            "openclash.config.github_address_mod='https://cdn.jsdelivr.net/'" \
-            "openclash.config.config_path='/etc/openclash/config/clash_daimao_qzz.yaml'" \
-            "openclash.clash_daimao_qzz=config_subscribe" \
-            "openclash.clash_daimao_qzz.name='clash_daimao_qzz'" \
-            "openclash.clash_daimao_qzz.address='https://clash.daimao.qzz.io:8890/s/d9dbfa78a7f7b2bb307b983e.yaml'"; do
-            grep -Fq "$kv" files/etc/uci-defaults/99-newifi-custom \
-              || { echo "!! 99-newifi-custom 缺少: $kv"; exit 1; }
-          done
-          grep -Fq "mkdir -p /etc/openclash/config" files/etc/uci-defaults/99-newifi-custom \
-            || { echo "!! 99-newifi-custom 没建 /etc/openclash/config（订阅落地 mv 会失败）"; exit 1; }
-          echo "OpenClash 小闪存 + 内置订阅在线地址 OK"
           # DHCP：地址池 .150–.200（start=150 limit=51）、顺序分配、两台电脑固定 IP
           for kv in \
             "dhcp.@dnsmasq[0].sequential_ip='1'" \
@@ -135,20 +112,6 @@ jobs:
           tar --zstd -xf "${IB}.tar.zst"
           echo "IB_DIR=${IB}" >> "$GITHUB_ENV"
 
-      - name: 下载 OpenClash 安装包（apk）
-        run: |
-          set -euxo pipefail
-          APK="/tmp/luci-app-openclash-${OPENCLASH_VER}.apk"
-          URL="https://github.com/vernesong/OpenClash/releases/download/v${OPENCLASH_VER}/luci-app-openclash-${OPENCLASH_VER}.apk"
-          curl -fL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 300 "$URL" -o "$APK"
-          echo "${OPENCLASH_SHA256}  $APK" | sha256sum -c - \
-            || { echo "!! OpenClash apk sha256 不符"; exit 1; }
-          # ImageBuilder 的 packages/ 目录放本地 apk：每次 make image 前自动重建
-          # packages.adb 索引，PACKAGES 里直接写包名就能装，不需要额外 feed。
-          mkdir -p "$IB_DIR/packages"
-          cp "$APK" "$IB_DIR/packages/"
-          ls -lh "$IB_DIR/packages/"
-
       - name: 校验 profile
         run: |
           set -euxo pipefail
@@ -197,11 +160,7 @@ jobs:
           echo "--- 必须存在 ---"
           for p in etc/init.d/proxy-mipsle usr/bin/proxy-mipsle \
                    etc/uci-defaults/99-newifi-custom usr/bin/curl \
-                   etc/config/openclash etc/init.d/openclash etc/rc.d/S99openclash \
-                   usr/share/openclash/openclash_core.sh \
-                   usr/lib/lua/luci/controller/openclash.lua \
-                   www/luci-static/resources/openclash/js/cm6.min.js \
-                   usr/bin/ruby bin/bash usr/sbin/dnsmasq \
+                   usr/sbin/dnsmasq \
                    usr/lib/lua/luci/i18n/base.zh-cn.lmo \
                    usr/lib/lua/luci/i18n/firewall.zh-cn.lmo \
                    www/luci-static/argon/css/cascade.css \
@@ -222,34 +181,23 @@ jobs:
                    usr/share/luci/menu.d/luci-app-sqm.json; do
             test -e "$ROOT/$p" && echo "OK   $p" || { echo "!! 缺 $p"; exit 1; }
           done
-          # 订阅只内置在线地址：固件里不能出现订阅 yaml（内容由设备首启按地址在线拉取）
-          if [ -e "$ROOT/etc/openclash/config/clash_daimao_qzz.yaml" ]; then
-            echo "!! 固件里不应预置订阅 yaml（只内置在线地址）"; exit 1
-          fi
-          echo "OK   订阅 yaml 未入固件（只内置在线地址）"
           # 校验固件里内置的二进制 == 仓库原件（防 ImageBuilder 打包时损坏）。
           # 必须写「期望 hash + 完整路径」喂给 sha256sum -c，不能在左边现算 hash、
           # 右边写裸文件名——那样 sha256sum 会去 cwd 找裸文件名，必然失败，
           # 而且等于自己校验自己，完全没意义。
           echo "d71ffeb758063af93fea0e0d69ec58b073516fd9859dcfb8bce84b8a6cf201ff  $ROOT/usr/bin/proxy-mipsle" | sha256sum -c - \
             || { echo "!! 固件里的 proxy-mipsle sha256 不符"; exit 1; }
-          # OpenClash 依赖链：Ruby 解释器 + 运行时库必须在（装 apk 时靠依赖解析带入，这里防漏）
-          if [ -x "$ROOT/usr/bin/ruby" ] && find "$ROOT/usr/lib" -maxdepth 2 -name 'libruby*.so*' | grep -q .; then
-            echo "OK   ruby ($(find "$ROOT/usr/lib" -maxdepth 2 -name 'libruby*.so*' | head -1))"
-          else
-            echo "!! 缺 ruby / libruby（OpenClash 的配置解析靠它）"; exit 1
-          fi
           # tc 是 alternatives 装到 /usr/libexec 的，按名字找更稳
           if find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | grep -q .; then
             echo "OK   tc ($(find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | head -1))"
           else
             echo "!! 缺 tc（SQM 干活要用）"; exit 1
           fi
-          for m in sch_cake ifb tun nft_tproxy inet_diag; do
+          for m in sch_cake ifb; do
             if find "$ROOT/lib/modules" -name "${m}.ko" | grep -q .; then
               echo "OK   kmod $m"
             else
-              echo "!! 缺 kmod $m（OpenClash 透明代理/TUN 要用）"; exit 1
+              echo "!! 缺 kmod $m（SQM 要用）"; exit 1
             fi
           done
           echo "--- wifi：必须存在 ---"
@@ -273,6 +221,14 @@ jobs:
             if [ -e "$ROOT/$p" ] || [ -L "$ROOT/$p" ]; then echo "!! UU 残留: $p"; exit 1; fi
           done
           echo "GONE uuplugin"
+          # OpenClash 已彻底移除：包文件 / 配置 / ruby 运行时任何残留都算失败
+          if find "$ROOT/etc" "$ROOT/usr" "$ROOT/www" "$ROOT/lib" -iname '*openclash*' 2>/dev/null | grep -q .; then
+            echo "!! OpenClash 残留:"; find "$ROOT/etc" "$ROOT/usr" "$ROOT/www" "$ROOT/lib" -iname '*openclash*' 2>/dev/null; exit 1
+          fi
+          if [ -e "$ROOT/usr/bin/ruby" ] || find "$ROOT/usr/lib" -maxdepth 2 -name 'libruby*.so*' | grep -q .; then
+            echo "!! ruby 残留（原为 OpenClash 依赖）"; exit 1
+          fi
+          echo "GONE openclash / ruby"
           echo "--- 体积 ---"
           du -sh "$ROOT"
           du -sk "$ROOT"/* 2>/dev/null | sort -n | tail -12
@@ -288,7 +244,6 @@ jobs:
             echo "固件: $(ls -lh "$OUT_DIR"/*sysupgrade.bin | awk '{print $5"  "$9}')"
             echo "sha256: $(cut -d' ' -f1 /tmp/sum.txt 2>/dev/null)"
             echo "rootfs: $(du -sh "$ROOT" 2>/dev/null | cut -f1)"
-            echo "OpenClash: v${OPENCLASH_VER}（small_flash_memory=1，内核/规则集运行时放 /tmp）"
             echo "包: $PKGS"
           } > /tmp/build-info.txt
           cat /tmp/build-info.txt
