@@ -8,11 +8,13 @@
 #   2) WAN = 固定 IP 172.100.22.69/24，网关 172.100.22.1
 #   3) wan2 = lan1, 192.168.116.253/24
 #   4) 4 条静态路由经 192.168.116.250
-#   5) 防火墙 wan 区纳入 wan2，放行 1089 / 123
-#   6) 代理服务自启
-#   7) OpenClash：小闪存模式 + 内置订阅在线地址（只写地址不预下载），首启启用服务
-#   8) SQM 整形（cake）、NTP 服务端
-#   9) wifi 双频开启（SSID 模仿 TP-LINK，密码 19980511）、apk 源换国内镜像
+#   5) DHCP 地址池 172.20.0.150–200、顺序分配；两台电脑固定 IP .123 / .124
+#   6) 防火墙 wan 区纳入 wan2，放行 1089 / 123
+#   7) 代理服务自启
+#   8) OpenClash：小闪存模式 + 内置订阅在线地址（只写地址不预下载），首启启用服务
+#   9) SQM 整形（cake）、NTP 服务端
+#  10) wifi 双频开启（SSID 模仿 TP-LINK，密码 19980511）、apk 源换国内镜像
+#  11) root 默认密码兜底、SSH 密码登录
 #
 # 注意：25.12 / 24.10 的 ramips/mt7621 都是 DSA，网口直接叫 lan1~lan4 / wan，
 # 不需要 VLAN 那套 swconfig 操作。设备树里 port@3 = lan1，就是原来 swconfig
@@ -65,6 +67,34 @@ for t in 192.168.0.0/16 59.227.152.125/32 10.85.200.100/32 10.85.200.99/32; do
 done
 
 uci commit network
+
+# ---------------- DHCP：地址池 .150–.200 + 顺序分配 + 两台电脑固定 IP ----------------
+# start/limit 是「起点 + 个数」：start=150、limit=51 → 172.20.0.150 ~ 172.20.0.200。
+# sequential_ip=1（dnsmasq 加 --dhcp-sequential-ip）：新机器按地址顺序依次拿，
+# 不再按 MAC 哈希打散（默认哈希会让尾号随机跳，看不出谁新接入）。
+# 两台电脑的固定租约都在地址池之外，自动分配不会占到这两个 IP：
+#   本机   00:e0:4c:b3:01:29 → 172.20.0.123（Windows 机名 PC-20261221BWNH）
+#   另一台 04:0e:3c:30:57:0e → 172.20.0.124
+if [ -f /etc/config/dhcp ]; then
+	uci -q set dhcp.@dnsmasq[0].sequential_ip='1'
+
+	uci -q set dhcp.lan.start='150'
+	uci -q set dhcp.lan.limit='51'
+
+	# 固定租约用命名 section，重跑幂等（先删后建）
+	set_static_lease() { # $1 section名  $2 MAC  $3 IP  [$4 主机名]
+		uci -q delete "dhcp.$1"
+		uci set "dhcp.$1=host"
+		uci set "dhcp.$1.mac=$2"
+		uci set "dhcp.$1.ip=$3"
+		[ -n "$4" ] && uci set "dhcp.$1.name=$4"
+	}
+	set_static_lease pc_00e04cb30129 '00:e0:4c:b3:01:29' '172.20.0.123' 'PC-20261221BWNH'
+	set_static_lease pc_040e3c30570e '04:0e:3c:30:57:0e' '172.20.0.124'
+
+	uci commit dhcp
+	logger -t 99-newifi-custom "dhcp: pool 172.20.0.150-200 (sequential), static 00:e0:4c:b3:01:29=172.20.0.123, 04:0e:3c:30:57:0e=172.20.0.124"
+fi
 
 # ---------------- 防火墙 ----------------
 # wan 区纳入 wan2（按 name 找下标，不依赖固定顺序）

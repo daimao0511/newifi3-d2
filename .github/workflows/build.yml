@@ -74,6 +74,17 @@ jobs:
           grep -Fq "mkdir -p /etc/openclash/config" files/etc/uci-defaults/99-newifi-custom \
             || { echo "!! 99-newifi-custom 没建 /etc/openclash/config（订阅落地 mv 会失败）"; exit 1; }
           echo "OpenClash 小闪存 + 内置订阅在线地址 OK"
+          # DHCP：地址池 .150–.200（start=150 limit=51）、顺序分配、两台电脑固定 IP
+          for kv in \
+            "dhcp.@dnsmasq[0].sequential_ip='1'" \
+            "dhcp.lan.start='150'" \
+            "dhcp.lan.limit='51'" \
+            "set_static_lease pc_00e04cb30129 '00:e0:4c:b3:01:29' '172.20.0.123'" \
+            "set_static_lease pc_040e3c30570e '04:0e:3c:30:57:0e' '172.20.0.124'"; do
+            grep -Fq "$kv" files/etc/uci-defaults/99-newifi-custom \
+              || { echo "!! 99-newifi-custom 缺少: $kv"; exit 1; }
+          done
+          echo "DHCP 地址池/顺序分配/固定租约 OK"
           # 内置二进制：校验 sha256（防 gitattributes 把二进制按 LF 转换）、
           # 可执行位和 ELF 魔数，坏了就别出固件——刷进去开机才发现更麻烦。
           # 每个二进制的期望 sha256 写死在这里，换版本要同步改。
