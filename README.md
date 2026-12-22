@@ -22,7 +22,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | `sqm-scripts` + `luci-app-sqm` + `tc-tiny` + `kmod-sched-cake` + `kmod-ifb` | **SQM 流量整形**（cake），治 bufferbloat |
 | `iptables-nft` + `iptables-mod-ipopt` | `sqm-scripts` 的硬依赖（`piece_of_cake` 本身不调 iptables，但包定义里写了） |
 | `busybox ntpd`（自带） | **NTP 服务端**，监听 `123/udp`，内网机器统一向路由器校时 |
-| `luci-app-openclash` 0.48.002（CI 下载 apk 编入） | **OpenClash**（LuCI → 服务 → OpenClash）。CI 从 GitHub Release 拉 `luci-app-openclash-0.48.002.apk`，校验 sha256 `f7ebbd43…0b155b` 后放进 ImageBuilder 的 `packages/` 目录再装进 squashfs。同时显式带入依赖：`bash`、`curl`、`ca-bundle`、`ip-full`、`unzip`、`ruby` + `ruby-yaml`、`luci-compat`、`dnsmasq-full`、`kmod-tun`、`kmod-inet-diag`、`kmod-nft-tproxy` |
+| `luci-app-openclash` 0.48.002（CI 下载 apk 编入） | **OpenClash**（LuCI → 服务 → OpenClash）。CI 从 GitHub Release 拉 `luci-app-openclash-0.48.002.apk`，校验 sha256 `f7ebbd43…0b155b` 后放进 ImageBuilder 的 `packages/` 目录再装进 squashfs。同时显式带入依赖：`bash`、`curl`、`ca-bundle`、`ip-full`、`unzip`、`ruby` + `ruby-yaml`、`luci-compat`、`dnsmasq-full`、`kmod-tun`、`kmod-inet-diag`、`kmod-nft-tproxy`。**订阅只内置在线地址，不在构建期下载订阅 yaml**（见下「OpenClash 内置订阅」） |
 | OpenClash 小闪存模式（默认开） | 首启写 `openclash.config.small_flash_memory=1`。内核 `/tmp/etc/openclash/core/clash_meta`、GeoSite/GeoIP、Country.mmdb、china_ip_route、rule_provider、cache.db/history 全部走 `/tmp`（内存盘 215MB），**不占 overlay**。代价：内核重启后要重新下到 `/tmp`（压缩包约 19MB，重启后首次启动稍慢） |
 
 ### 剔掉的（约省 0.55 MB）
@@ -55,7 +55,7 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | 4 条静态路由 | 见下，全部经 `192.168.116.250` |
 | 防火墙 | `wan` 区纳入 `wan2`；放行 `tcp/1089`、`udp/123`，`src_ip 192.168.0.0/16`；**关掉 flow offloading**（它和 SQM 互斥） |
 | 代理服务 | `/etc/init.d/proxy-mipsle`，二进制内置在 `/usr/bin/proxy-mipsle`（只读 squashfs），开机直接跑 `0.0.0.0:1089`，不下载；固件里缺这个二进制就报错退出 |
-| OpenClash | `openclash.config.small_flash_memory='1'`（内核 / 规则集 / 缓存都走 `/tmp`）。服务默认不启用（`enable=0`）：刷完进「服务 → OpenClash」导入订阅或上传配置后再点启动；首次启动会自动把 Mihomo mipsle 内核下到 `/tmp/etc/openclash/core/clash_meta`，不要手动把内核放 `/etc/openclash/core/`（那是闪存路径，会顶爆 overlay） |
+| OpenClash | `small_flash_memory='1'`（内核 / 规则集 / 缓存都走 `/tmp`）+ `enable='1'`，开机由镜像自带的 `/etc/rc.d/S99openclash` 在 S20network 之后自动拉起。**内核拉取默认走加速**：`github_address_mod='https://cdn.jsdelivr.net/'`（版本检查 + `clash-linux-mipsle-softfloat.tar.gz` 都走 jsDelivr CDN，不直连 GitHub），`core_version='linux-mipsle-softfloat'` 写死防下错架构。订阅在线地址内置在 `config_subscribe`：name `clash_daimao_qzz`、address `https://clash.daimao.qzz.io:8890/s/d9dbfa78a7f7b2bb307b983e.yaml`、UA `clash-verge/v2.4.5`、`sub_convert=0`；`config_path` 指 `/etc/openclash/config/clash_daimao_qzz.yaml`。**固件里没有订阅 yaml（CI 不拉订阅内容）**：OpenClash 启动时 `config_choose` 发现该 yaml 不存在，会按内置地址在线拉取（约 12 KB，落到 overlay）后自动重启生效。首次启动还会把 Mihomo mipsle 内核下到 `/tmp/etc/openclash/core/clash_meta`（约 19 MB），不要手动把内核放 `/etc/openclash/core/`（那是闪存路径，会顶爆 overlay） |
 | SQM 整形 | `wan` 上跑 cake，下行 `100000` / 上行 `100000` kbit/s（激进模式，按线路上限 100M 设），进出双向 |
 | NTP 服务端 | `enable_server=1`，上游换 `ntp.aliyun.com` / `ntp.tencent.com` / `ntp.ntsc.ac.cn` |
 | wifi | 双频 AP：`TP-LINK_3F`（2.4G）+ `TP-LINK_3F7G`（5G），统一密码 `19980511`，`country=CN` |
@@ -232,6 +232,22 @@ uci commit luci && /etc/init.d/uhttpd restart
 
 刷完机 root 是空密码时，`99-newifi-custom` 会自动设成 `password`（已有密码不动），并显式打开 dropbear 的密码认证——否则空密码 + 主题报错会同时堵死 SSH 和 LuCI 两个入口。
 
+## OpenClash 内置订阅
+
+`99-newifi-custom` 首启把订阅**在线地址**直接写进 uci，**不下载订阅内容**：
+
+| 项 | 值 |
+|---|---|
+| 订阅名 | `clash_daimao_qzz` |
+| 在线地址 | `https://clash.daimao.qzz.io:8890/s/d9dbfa78a7f7b2bb307b983e.yaml` |
+| UA | `clash-verge/v2.4.5`（`sub_convert=0`，直连，不过订阅转换） |
+| `config_path` | `/etc/openclash/config/clash_daimao_qzz.yaml` |
+
+- **构建期不拉订阅**：固件里没有订阅 yaml；CI 预检 grep 首启脚本里的地址，根文件系统校验反过来断言 `$ROOT/etc/openclash/config/clash_daimao_qzz.yaml` 不存在。
+- **首启在线拉**：首启脚本在 S10boot 阶段写上述 uci（含 `enable=1`），OpenClash 安装包本就自带 `/etc/rc.d/S99openclash`，所以本轮 rcS 走到 S99（S20network 之后、WAN 已通）就会自动拉起 OpenClash，脚本里不用手动 start。OpenClash init 的 `config_choose` 发现 `config_path` 的 yaml 不存在，会按内置地址在线拉取（约 12 KB，写 `/etc/openclash/config/clash_daimao_qzz.yaml`），成功后自动重启内核生效。`/etc/openclash/config` 目录在镜像里不存在（包不带），由首启脚本先 `mkdir -p`（下载是 `/tmp/x.yaml -> /etc/openclash/config/x.yaml` 的 mv，缺目录会静默失败）。
+- **换订阅只改一处**：改 `files/etc/uci-defaults/99-newifi-custom` 里的 `clash_daimao_qzz.address`；`name` 和 `config_path` 的文件名保持 `clash_daimao_qzz` 一致即可，push 重编。
+- 首次启动还要在线下 Mihomo mipsle 内核（约 19 MB）和 GeoSite/GeoIP，全走 `/tmp` 内存盘（小闪存模式）；内核与版本检查默认走 jsDelivr CDN（`github_address_mod='https://cdn.jsdelivr.net/'`，同当前路由器），开机后第一次跑 OpenClash 头几十秒 DNS 可能要等内核就绪。
+
 ## 验证
 
 ```sh
@@ -241,7 +257,9 @@ ls /lib/modules/*/ | grep -E 'mt7603e|mt76x2e'  # 两个无线驱动都在
 iw dev                                    # 两个 SSID 都起来了
 uci show wireless | grep -E 'ssid|disabled'     # disabled=0，SSID 是 TP-LINK_*
 logread -e proxy-mipsle | tail             # 内置二进制启动日志
-uci show openclash | grep small_flash      # =1，小闪存模式已默认打开
+uci show openclash | grep -E 'small_flash|config_path|enable='  # 小闪存=1、config_path 指向订阅、enable=1
+uci show openclash | grep -A3 config_subscribe              # 内置订阅在线地址（刷完就有，不用手填）
+ls -l /etc/openclash/config/clash_daimao_qzz.yaml           # 首启按内置地址在线拉下来的订阅（固件里没有）
 ls -l /tmp/etc/openclash/core/clash_meta   # 内核在内存盘（启动后才有）
 pgrep -af clash                            # OpenClash 内核在跑（配置并启动后）
 ls /lib/modules/*/nft_tproxy.ko            # nftables TPROXY 模块

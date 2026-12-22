@@ -57,10 +57,23 @@ jobs:
             test -x "$f" || { echo "!! $f 缺可执行位"; exit 1; }
             if grep -q $'\r' "$f"; then echo "!! $f 含 CRLF"; exit 1; fi
           done
-          # OpenClash 小闪存模式必须默认打开（内核 / GeoSite 才走 /tmp 内存盘）
-          grep -q "openclash.config.small_flash_memory='1'" files/etc/uci-defaults/99-newifi-custom \
-            || { echo "!! 99-newifi-custom 没把 openclash.config.small_flash_memory 设成 1"; exit 1; }
-          echo "OpenClash 小闪存默认值 OK"
+          # OpenClash：小闪存模式 + 内置订阅在线地址（只写地址，不在构建期拉订阅 yaml）
+          # 逐项 grep -F 固定串匹配；地址明文写死在首启脚本里，固件里不带订阅内容
+          for kv in \
+            "openclash.config.enable='1'" \
+            "openclash.config.small_flash_memory='1'" \
+            "openclash.config.core_version='linux-mipsle-softfloat'" \
+            "openclash.config.github_address_mod='https://cdn.jsdelivr.net/'" \
+            "openclash.config.config_path='/etc/openclash/config/clash_daimao_qzz.yaml'" \
+            "openclash.clash_daimao_qzz=config_subscribe" \
+            "openclash.clash_daimao_qzz.name='clash_daimao_qzz'" \
+            "openclash.clash_daimao_qzz.address='https://clash.daimao.qzz.io:8890/s/d9dbfa78a7f7b2bb307b983e.yaml'"; do
+            grep -Fq "$kv" files/etc/uci-defaults/99-newifi-custom \
+              || { echo "!! 99-newifi-custom 缺少: $kv"; exit 1; }
+          done
+          grep -Fq "mkdir -p /etc/openclash/config" files/etc/uci-defaults/99-newifi-custom \
+            || { echo "!! 99-newifi-custom 没建 /etc/openclash/config（订阅落地 mv 会失败）"; exit 1; }
+          echo "OpenClash 小闪存 + 内置订阅在线地址 OK"
           # 内置二进制：校验 sha256（防 gitattributes 把二进制按 LF 转换）、
           # 可执行位和 ELF 魔数，坏了就别出固件——刷进去开机才发现更麻烦。
           # 每个二进制的期望 sha256 写死在这里，换版本要同步改。
@@ -165,7 +178,7 @@ jobs:
           echo "--- 必须存在 ---"
           for p in etc/init.d/proxy-mipsle usr/bin/proxy-mipsle \
                    etc/uci-defaults/99-newifi-custom usr/bin/curl \
-                   etc/config/openclash etc/init.d/openclash \
+                   etc/config/openclash etc/init.d/openclash etc/rc.d/S99openclash \
                    usr/share/openclash/openclash_core.sh \
                    usr/lib/lua/luci/controller/openclash.lua \
                    www/luci-static/resources/openclash/js/cm6.min.js \
@@ -190,6 +203,11 @@ jobs:
                    usr/share/luci/menu.d/luci-app-sqm.json; do
             test -e "$ROOT/$p" && echo "OK   $p" || { echo "!! 缺 $p"; exit 1; }
           done
+          # 订阅只内置在线地址：固件里不能出现订阅 yaml（内容由设备首启按地址在线拉取）
+          if [ -e "$ROOT/etc/openclash/config/clash_daimao_qzz.yaml" ]; then
+            echo "!! 固件里不应预置订阅 yaml（只内置在线地址）"; exit 1
+          fi
+          echo "OK   订阅 yaml 未入固件（只内置在线地址）"
           # 校验固件里内置的二进制 == 仓库原件（防 ImageBuilder 打包时损坏）。
           # 必须写「期望 hash + 完整路径」喂给 sha256sum -c，不能在左边现算 hash、
           # 右边写裸文件名——那样 sha256sum 会去 cwd 找裸文件名，必然失败，

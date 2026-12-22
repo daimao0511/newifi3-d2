@@ -10,7 +10,7 @@
 #   4) 4 条静态路由经 192.168.116.250
 #   5) 防火墙 wan 区纳入 wan2，放行 1089 / 123
 #   6) 代理服务自启
-#   7) OpenClash 默认小闪存模式（内核 / 规则集运行时放 /tmp）
+#   7) OpenClash：小闪存模式 + 内置订阅在线地址（只写地址不预下载），首启启用服务
 #   8) SQM 整形（cake）、NTP 服务端
 #   9) wifi 双频开启（SSID 模仿 TP-LINK，密码 19980511）、apk 源换国内镜像
 #
@@ -108,17 +108,66 @@ if [ -x /etc/init.d/proxy-mipsle ]; then
 	/etc/init.d/proxy-mipsle start &
 fi
 
-# ---------------- OpenClash 默认小闪存模式 ----------------
+# ---------------- OpenClash：小闪存模式 + 内置订阅在线地址 ----------------
 # 本机 rootfs_data 只有 17.8MB，OpenClash 插件本体 + Ruby 运行时进 squashfs 后
 # overlay 只剩几 MB，Mihomo 内核（mipsle 压缩后 ~19MB）和 GeoSite/GeoIP 放闪存
 # 根本放不下。小闪存模式把内核、GeoSite/GeoIP、Country.mmdb、rule_provider、
 # cache.db、history 全搬到 /tmp（tmpfs，215MB），重启后按需重新下载到内存盘。
-# 默认只改开关，不自动启用服务（enable 保持 0）：先进 LuCI → 服务 → OpenClash
-# 导入订阅/配置，再点启动，避免空配置开机反复报错。
+#
+# 订阅只内置在线地址，不在构建期把订阅 yaml 拉进固件（固件里没有订阅内容）：
+#   name    = clash_daimao_qzz
+#   address = https://clash.daimao.qzz.io:8890/s/d9dbfa78a7f7b2bb307b983e.yaml
+#   UA      = clash-verge/v2.4.5，直连（sub_convert=0，不过订阅转换）
+# config_path 指向该订阅对应的配置名 clash_daimao_qzz.yaml。OpenClash 启动时
+# （init 的 config_choose）发现这个 yaml 不存在，就会按 config_subscribe 的地址
+# 在线拉取，落到 /etc/openclash/config/clash_daimao_qzz.yaml 后自动重启生效。
+# enable=1：OpenClash 安装包自带 /etc/rc.d/S99openclash，首启脚本在 S10boot 阶段
+# 把它设成 1，本轮 rcS 走到 S99（S20network 之后）就会自动拉起 OpenClash，
+# 不用在脚本里手动 start；首次启动还会把 Mihomo 内核下到
+# /tmp/etc/openclash/core/clash_meta，不要手动把内核放 /etc/openclash/core/
+# （那是闪存路径，会顶爆 overlay）。
+# 内核拉取加速（与当前路由器一致）：github_address_mod 走 jsDelivr CDN，
+# 版本检查（openclash_version.lua）和 mipsle 内核包（clash-linux-mipsle-softfloat.tar.gz）
+# 都不直连 raw.githubusercontent.com；core_version 写死 linux-mipsle-softfloat
+# 防止第一次按未知架构下错包。其余非默认项（redirect_dns / cachesize_dns /
+# disable_quic_go_gso / china_ip_route）沿用当前路由器在用的值。
 if [ -f /etc/config/openclash ]; then
+	# 订阅下载是 /tmp/x.yaml -> /etc/openclash/config/x.yaml 的 mv，目录不在会失败
+	mkdir -p /etc/openclash/config
+
+	uci -q set openclash.config.enable='1'
 	uci -q set openclash.config.small_flash_memory='1'
+	uci -q set openclash.config.en_mode='fake-ip'
+	uci -q set openclash.config.core_version='linux-mipsle-softfloat'
+	uci -q set openclash.config.redirect_dns='1'
+	uci -q set openclash.config.cachesize_dns='1'
+	# 内核拉取加速：GitHub 地址代理 = jsDelivr CDN（内核包 + 版本检查都走它）
+	uci -q set openclash.config.github_address_mod='https://cdn.jsdelivr.net/'
+	uci -q set openclash.config.disable_quic_go_gso='1'
+	uci -q set openclash.config.china_ip_route='1'
+	uci -q set openclash.config.config_path='/etc/openclash/config/clash_daimao_qzz.yaml'
+
+	# 订阅在线地址（named section，幂等：先删后建）
+	uci -q delete openclash.clash_daimao_qzz
+	uci -q set openclash.clash_daimao_qzz=config_subscribe
+	uci -q set openclash.clash_daimao_qzz.name='clash_daimao_qzz'
+	uci -q set openclash.clash_daimao_qzz.address='https://clash.daimao.qzz.io:8890/s/d9dbfa78a7f7b2bb307b983e.yaml'
+	uci -q set openclash.clash_daimao_qzz.sub_ua='clash-verge/v2.4.5'
+	uci -q set openclash.clash_daimao_qzz.sub_convert='0'
+	uci -q set openclash.clash_daimao_qzz.emoji='false'
+	uci -q set openclash.clash_daimao_qzz.udp='false'
+	uci -q set openclash.clash_daimao_qzz.skip_cert_verify='false'
+	uci -q set openclash.clash_daimao_qzz.sort='false'
+	uci -q set openclash.clash_daimao_qzz.node_type='false'
+	uci -q set openclash.clash_daimao_qzz.rule_provider='false'
+	uci -q set openclash.clash_daimao_qzz.tfo='false'
+	uci -q set openclash.clash_daimao_qzz.tls13='false'
+	uci -q set openclash.clash_daimao_qzz.keyword_option='0'
 	uci -q commit openclash
-	logger -t 99-newifi-custom "openclash small_flash_memory=1"
+
+	# 幂等：确保 S99openclash 在（安装包本就自带该链接）
+	/etc/init.d/openclash enable
+	logger -t 99-newifi-custom "openclash: small_flash_memory=1, enable=1, subscription clash_daimao_qzz built in (online address, not pre-downloaded)"
 fi
 
 # ---------------- SQM 智能整形（cake） ----------------
