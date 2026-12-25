@@ -11,7 +11,7 @@
 #   5) DHCP 地址池 172.20.0.150–200、顺序分配；两台电脑固定 IP .123 / .124
 #   6) 防火墙 wan 区纳入 wan2，放行 1089 / 123
 #   7) 代理服务自启
-#   8) SQM 整形（cake）、NTP 服务端
+#   8) NTP 服务端
 #   9) wifi 双频开启（SSID 模仿 TP-LINK，密码 19980511）、apk 源换国内镜像
 #  10) root 默认密码兜底、SSH 密码登录
 #
@@ -121,10 +121,11 @@ add_rule() { # $1 端口  $2 协议  $3 规则名
 add_rule 1089 tcp Allow-proxy-mipsle-1089
 add_rule 123 udp Allow-ntp-123
 
-# SQM 和 flow offloading 是互斥的：offload 让转发流量跳过 qdisc，
-# 一旦打开 SQM 就完全不生效（看着配好了其实没排队）。这里显式关掉。
-uci set firewall.@defaults[0].flow_offloading='0'
-uci set firewall.@defaults[0].flow_offloading_hw='0'
+# SQM 已从固件彻底移除，flow offloading 全开，释放千兆转发性能。
+# MT7621（880MHz 双核）跑软件 cake 上限只有 ~120 Mbit/s，而线路是上下对等 1000M，
+# 且满速下载 ping 223.5.5.5 只涨 1~2ms（本来就没有 bufferbloat），不需要整形。
+uci set firewall.@defaults[0].flow_offloading='1'
+uci set firewall.@defaults[0].flow_offloading_hw='1'
 
 uci commit firewall
 
@@ -136,34 +137,6 @@ if [ -x /etc/init.d/proxy-mipsle ]; then
 	# 等 WAN 通了以后自己会成功
 	/etc/init.d/proxy-mipsle start &
 fi
-
-# ---------------- SQM 智能整形（cake） ----------------
-# 激进模式：按线路上限 100M 设（不是实测带宽），让 cake 基本不介入整形，
-# 只在满速时兜底压延迟。代价：bufferbloat 治理效果打折，延迟曲线比 70000/56000 差，
-# 换来的是峰值带宽跑满。延迟敏感（远程桌面/游戏）就调回实测 × 0.92。
-# 改这里不如改界面：LuCI → 网络 → SQM QoS，改完点「应用」立即生效，不用重编固件。
-uci -q delete sqm.@queue[0]
-uci add sqm queue >/dev/null
-uci set sqm.@queue[-1].enabled='1'
-uci set sqm.@queue[-1].interface='wan'
-uci set sqm.@queue[-1].download='100000'
-uci set sqm.@queue[-1].upload='100000'
-# piece_of_cake：进出两个方向都挂 cake，不做 DSCP 分类，最简单也最稳
-uci set sqm.@queue[-1].script='piece_of_cake.qos'
-uci set sqm.@queue[-1].qdisc='cake'
-uci set sqm.@queue[-1].linklayer='ethernet'
-uci set sqm.@queue[-1].linklayer_adaptation_mechanism='default'
-uci set sqm.@queue[-1].overhead='0'
-uci set sqm.@queue[-1].ingress_ecn='ECN'
-uci set sqm.@queue[-1].egress_ecn='ECN'
-uci set sqm.@queue[-1].squash_dscp='1'
-uci set sqm.@queue[-1].squash_ingress='1'
-uci set sqm.@queue[-1].verbosity='5'
-uci set sqm.@queue[-1].debug_logging='0'
-uci commit sqm
-/etc/init.d/sqm enable
-# 此刻 wan 可能还没拿到地址，起不来也没关系：enabled 之后本次 rcS 会再拉一次
-/etc/init.d/sqm restart >/dev/null 2>&1
 
 # ---------------- NTP 服务端 ----------------
 # enable_server=1 让 busybox ntpd 带 -l 参数对外应答；不加这个它只做客户端。

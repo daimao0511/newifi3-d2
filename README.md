@@ -17,21 +17,20 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | 包 | 用途 |
 |---|---|
 | `luci-ssl` | 管理后台（含 uhttpd + HTTPS） |
-| `curl` + `ca-bundle` | 手工测速 / 验证代理用（见「SQM 怎么调」「验证」）；代理二进制已内置，不靠它下载 |
+| `curl` + `ca-bundle` | 手工测速 / 验证代理用（见「验证」）；代理二进制已内置，不靠它下载 |
 | `openssh-sftp-server` | **SFTP 文件传输**（113 KB）。dropbear 只做 SSH 外壳，收到 `subsystem sftp` 请求时 exec 编译期写死的 `/usr/lib/sftp-server`，缺了它 WinSCP/MobaXterm 只能走 SCP |
-| `sqm-scripts` + `luci-app-sqm` + `tc-tiny` + `kmod-sched-cake` + `kmod-ifb` | **SQM 流量整形**（cake），治 bufferbloat |
-| `iptables-nft` + `iptables-mod-ipopt` | `sqm-scripts` 的硬依赖（`piece_of_cake` 本身不调 iptables，但包定义里写了） |
 | `busybox ntpd`（自带） | **NTP 服务端**，监听 `123/udp`，内网机器统一向路由器校时 |
 
 > OpenClash 已彻底移除：固件不再包含 `luci-app-openclash`、ruby 运行时、`dnsmasq-full`、`kmod-tun` / `kmod-inet-diag` / `kmod-nft-tproxy`，首启脚本也不再写任何 OpenClash 配置或订阅地址。代理需求走内置的 `proxy-mipsle`（`0.0.0.0:1089`）。
 
-### 剔掉的（约省 0.55 MB）
+### 剔掉的
 
 | 剔除 | 体积 | 为什么 |
 |---|---|---|
 | `kmod-usb3` `kmod-usb-ledtrig-usbport` | ~35 KB | 不接 USB |
 | `ppp` `ppp-mod-pppoe` | ~370 KB | WAN1/WAN2 都是静态 IP，不拨号 |
 | `odhcpd-ipv6only` | ~140 KB | 不做 IPv6 服务端（`odhcp6c` 客户端保留） |
+| `sqm-scripts` `luci-app-sqm` `luci-i18n-sqm-zh-cn` `tc-tiny` `ip-full` `kmod-sched-cake` `kmod-ifb` `iptables-nft` `iptables-mod-ipopt` | — | 不启用 SQM，整组移除（见「SQM 已移除」） |
 
 ### 保留的 wifi
 
@@ -52,9 +51,8 @@ OpenWrt **25.12.6**（当前 stable）+ Image Builder，Newifi-D2（D-Team / MT7
 | WAN1（`wan` / port4） | `static 172.100.22.69/24`，网关 `172.100.22.1`，DNS `114.114.114.114`（外网固定 IP） |
 | WAN2（`wan2` / `lan1`） | `static 192.168.116.253/24`，从 `br-lan` 里摘出来 |
 | 4 条静态路由 | 见下，全部经 `192.168.116.250` |
-| 防火墙 | `wan` 区纳入 `wan2`；放行 `tcp/1089`、`udp/123`，`src_ip 192.168.0.0/16`；**关掉 flow offloading**（它和 SQM 互斥） |
+| 防火墙 | `wan` 区纳入 `wan2`；放行 `tcp/1089`、`udp/123`，`src_ip 192.168.0.0/16`；**打开 flow offloading**（`flow_offloading=1` / `flow_offloading_hw=1`） |
 | 代理服务 | `/etc/init.d/proxy-mipsle`，二进制内置在 `/usr/bin/proxy-mipsle`（只读 squashfs），开机直接跑 `0.0.0.0:1089`，不下载；固件里缺这个二进制就报错退出 |
-| SQM 整形 | `wan` 上跑 cake，下行 `100000` / 上行 `100000` kbit/s（激进模式，按线路上限 100M 设），进出双向 |
 | NTP 服务端 | `enable_server=1`，上游换 `ntp.aliyun.com` / `ntp.tencent.com` / `ntp.ntsc.ac.cn` |
 | wifi | 双频 AP：`TP-LINK_3F7G`（2.4G）+ `TP-LINK_3F7G_5G`（5G），统一密码 `19980511`，`country=CN` |
 | root 密码 | 空密码时设成 `password`（已有密码不覆盖），dropbear 显式开密码认证 |
@@ -89,70 +87,34 @@ done
 1. **改 root 密码。** 首启时如果密码为空，`99-newifi-custom` 已经自动设成 `password`（已有密码则不覆盖），SSH 和 LuCI 都能进；但这是公开的弱密码，**刷完请立刻改**：LuCI → 系统 → 管理权，或 `passwd root`。
 2. **确认 WAN2 那根网线在 `lan1` 上。** 上面那条 `carrier` 命令能看出来；不在就改 `files/etc/uci-defaults/99-newifi-custom` 里的 `network.wan2.device`，重编。
 
-## SQM 怎么调
+## SQM 已移除
 
-`sqm-scripts` 只是执行器，真正起作用的是 cake 和那两个数字。**数字填错是这套东西唯一会翻车的地方**：
+线路是**上下对等 1000M**，WAN 口协商 `1000 full`（`/sys/class/net/wan/speed`）。
+MT7621（880MHz 双核）没有硬件 qdisc 加速，cake/fq_codel 全靠 CPU 逐包排队，
+**SQM 一开就把千兆压成百兆**——与带宽填 100000 还是 1000000 无关，是 CPU 处理上限。
 
-| 填法 | 后果 |
-|---|---|
-| **大于**真实带宽 | 整形器不触发，等于没开，延迟该炸还是炸 |
-| **小于**真实带宽 | 不丢包但峰值被压住，延迟确实变好 |
+2026-12-25 实测（PC 直连 LAN → USTC Ubuntu 24.04 ISO，单连接 12~15s，ping 223.5.5.5）：
 
-出厂预设 `download=100000` / `upload=100000`（kbit/s）——**激进模式**：直接按 WAN
-百兆协商的上限设，等于让 cake 平时只挂名、基本不介入，峰值带宽完全跑满。
-代价是 bufferbloat 治理效果打折：满速下载时延迟压不到十几毫秒那个水平了。
-
-这台机器的实测基线（调回保守值时用）：
-
-| 项 | 实测 | 依据 |
+| 配置 | 下行稳态 | 满载 ping |
 |---|---|---|
-| 下行 | 9.38 MB/s ≈ **75 Mbit/s** | 停掉整形后从阿里 / 清华源拉大文件，稳态一致 |
-| 上行 | 6 路并发 7.6 MB/s ≈ **61 Mbit/s** | 单连接只能测出 6.7 M，是 TCP 窗口限制，不是带宽 |
-| 物理口 | 100 Mbps 全双工 | `ethtool wan` 协商结果，与 75/61 吻合 |
+| **无 SQM + flow offloading 开**（当前固件） | **30.4~46.7 MB/s**（243~373 Mbit/s） | 20~22ms，0 丢包 |
+| cake `1000000/1000000`（默认） | 13.7 MB/s（109 Mbit/s） | 21~23ms |
+| cake `1000000/1000000` + `nonat flowblind`（最轻） | 15.4 MB/s（123 Mbit/s） | — |
+| `simple.qos` + fq_codel | 10.1 MB/s（81 Mbit/s） | — |
+| cake `100000/100000`（旧预设） | 8.9 MB/s（71 Mbit/s） | 20~25ms |
 
-两种填法的取舍：
+空载 ping 223.5.5.5 是 20~21ms，跑满 30~46 MB/s 仍只有 20~22ms —— 线路本身没有
+bufferbloat，不需要整形。所以 `sqm-scripts`、`luci-app-sqm`、`tc-tiny`、`kmod-sched-cake`、
+`kmod-ifb` 及 `iptables-nft` / `iptables-mod-ipopt` 整组从编译清单移除，`99-newifi-custom`
+不再写任何 SQM 配置，flow offloading 全开；CI 会断言根文件系统里无任何 SQM/cake/ifb/tc 残留。
 
-| 填法 | 峰值带宽 | 满速时延迟 |
-|---|---|---|
-| `100000 / 100000`（当前，激进） | 完全跑满 | bufferbloat 回来，延迟涨明显 |
-| `70000 / 56000`（实测 × 0.92，保守） | 峰值被压到 ~92% | ping 只涨 1~2ms，远程桌面/游戏丝滑 |
-
-延迟敏感（远程桌面 UU / 游戏）就把值调回 70000/56000；只要吞吐就是现在的 100000/100000。
-
-**这一条踩过坑，必须记住**：曾经沿用更早一次「12 Mbps」的旧测量填 `10500 / 3000`，等于把 75M 的下行压到 1/7、上行压到 1/20 —— 出口队列 4 小时丢 9.7 万包、`pk_delay` 峰值 64ms、cake 内存用满 4.3MB/4MB，表现就是远程桌面（UU）卡成幻灯片。改成 70000/56000 后：下载 1.14 → 7.69 MB/s，满速下载 ping 只涨 1.4ms，丢包 97327 → 3。
-
-**换线路 / 换套餐后必须重测，别沿用文档里的数字：**
+手工测速命令：
 
 ```sh
-# 1) 先停整形，测裸带宽（不停的话测出来的就是设定值）
-uci set sqm.@queue[0].enabled='0'; uci commit sqm; /etc/init.d/sqm restart
-# 下行：拉一个大文件，看稳态 MB/s
-curl -o /dev/null https://mirrors.ustc.edu.cn/openwrt/releases/25.12.6/targets/ramips/mt7621/openwrt-25.12.6-ramips-mt7621-rootfs.tar.gz
-# 上行：单连接测不准，用 6 路并发（mwan3 / 多线程工具都行），总计就是真实上行
-# 2) 满速下载时 ping 一下网关外，确认 bufferbloat：+5ms 以内算好
+curl -s -o /dev/null --max-time 15 -w 'speed=%{speed_download} B/s\n' \
+  'https://mirrors.ustc.edu.cn/ubuntu-releases/24.04/ubuntu-24.04.3-live-server-amd64.iso'
 ping -c 30 223.5.5.5
-# 3) 恢复整形并填新值（吞吐优先填 100000/100000，延迟优先填 70000/56000）
-uci set sqm.@queue[0].enabled='1'
-uci set sqm.@queue[0].download='100000'
-uci set sqm.@queue[0].upload='100000'
-uci commit sqm && /etc/init.d/sqm restart
 ```
-
-改起来**不用重编固件**，LuCI → 网络 → SQM QoS 里也能改，点「应用」立即生效。
-
-确认真的在整形：
-
-```sh
-tc -s qdisc show dev wan        # 有 cake，Sent 字节在涨
-tc -s qdisc show dev ifb4wan    # 下行整形跑在 ifb 上
-logread -e sqm | tail
-```
-
-跑一次测速，看 `tc -s qdisc show dev wan` 里 `Sent` 的增速 ≈ 设定的 upload，说明整形在工作。`tc -s qdisc show dev wan` 里 `dropped` 应该是**个位数或零**；如果几小时就上万，说明 download/upload 填大了，或者上游本来就在丢。
-
-不想用了：LuCI 里取消「Enable this SQM instance」，或 `uci set sqm.@queue[0].enabled='0'; uci commit sqm`。
-
-因为 cake 会接管 qdisc，**flow offloading 必须关着**（`99-newifi-custom` 里已显式写 0）。哪天手动打开 offloading，SQM 会立刻变成摆设。
 
 ## NTP 服务端
 
@@ -240,7 +202,7 @@ iw dev                                    # 两个 SSID 都起来了
 uci show wireless | grep -E 'ssid|disabled'     # disabled=0，SSID 是 TP-LINK_*
 logread -e proxy-mipsle | tail             # 内置二进制启动日志
 netstat -lnup | grep :123                  # NTP 服务端在听
-tc -s qdisc show dev wan | head -3         # SQM 的 cake 挂上了
+tc -s qdisc show dev wan | head -3         # 应为 noqueue（无 SQM）
 ls -l /usr/lib/sftp-server                 # SFTP 子进程在（WinSCP 用得上）
 curl -x http://cl:cl@172.20.0.1:1089 -sI https://www.baidu.com | head -1
 ```

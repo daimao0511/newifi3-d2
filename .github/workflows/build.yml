@@ -14,14 +14,12 @@ env:
   SUBTARGET: 'mt7621'
   PROFILE: 'd-team_newifi-d2'
   # 注意：PKGS 是 YAML 折叠块，块内不能写 # 注释，否则注释会被当成包名传给 ImageBuilder。
-  # 用 ip-full 替代 ip-tiny：SQM 要用，且两者不能共存。
+  # SQM 相关包已全部移除（MT7621 软件 cake 上限 ~120Mbit，拖慢千兆线路）。
   PKGS: >-
     luci-ssl
     luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn
     curl ca-bundle
     openssh-sftp-server
-    sqm-scripts luci-app-sqm luci-i18n-sqm-zh-cn
-    tc-tiny ip-full kmod-sched-cake kmod-ifb iptables-nft iptables-mod-ipopt
     wpad-basic-mbedtls kmod-mt7603 kmod-mt76x2
     -kmod-usb3 -kmod-usb-ledtrig-usbport
     -ppp -ppp-mod-pppoe
@@ -174,11 +172,8 @@ jobs:
                    www/luci-static/resources/argon-sshkeys.js \
                    www/luci-static/resources/argon-graphs.js \
                    usr/libexec/rpcd/luci.argon \
-                   etc/init.d/sqm usr/lib/sqm/piece_of_cake.qos \
                    etc/init.d/sysntpd usr/sbin/ntpd \
-                   usr/lib/sftp-server \
-                   www/luci-static/resources/view/network/sqm.js \
-                   usr/share/luci/menu.d/luci-app-sqm.json; do
+                   usr/lib/sftp-server; do
             test -e "$ROOT/$p" && echo "OK   $p" || { echo "!! 缺 $p"; exit 1; }
           done
           # 校验固件里内置的二进制 == 仓库原件（防 ImageBuilder 打包时损坏）。
@@ -187,19 +182,6 @@ jobs:
           # 而且等于自己校验自己，完全没意义。
           echo "d71ffeb758063af93fea0e0d69ec58b073516fd9859dcfb8bce84b8a6cf201ff  $ROOT/usr/bin/proxy-mipsle" | sha256sum -c - \
             || { echo "!! 固件里的 proxy-mipsle sha256 不符"; exit 1; }
-          # tc 是 alternatives 装到 /usr/libexec 的，按名字找更稳
-          if find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | grep -q .; then
-            echo "OK   tc ($(find "$ROOT/usr/libexec" "$ROOT/sbin" -name 'tc*' | head -1))"
-          else
-            echo "!! 缺 tc（SQM 干活要用）"; exit 1
-          fi
-          for m in sch_cake ifb; do
-            if find "$ROOT/lib/modules" -name "${m}.ko" | grep -q .; then
-              echo "OK   kmod $m"
-            else
-              echo "!! 缺 kmod $m（SQM 要用）"; exit 1
-            fi
-          done
           echo "--- wifi：必须存在 ---"
           test -x "$ROOT/usr/sbin/hostapd" || { echo "!! 缺 hostapd（wifi AP 要用）"; exit 1; }
           echo "OK   hostapd"
@@ -216,6 +198,16 @@ jobs:
           # 这两个现在是"必须存在"的一部分，不能再当剔除项校验。
           if ls "$ROOT"/lib/modules/*/ppp* >/dev/null 2>&1; then echo "!! ppp 还在"; exit 1; fi
           echo "GONE ppp"
+          # SQM 已彻底移除：脚本 / LuCI 页面 / 内核模块 / tc 任何残留都算失败
+          if find "$ROOT/etc" "$ROOT/usr" "$ROOT/www" "$ROOT/lib" "$ROOT/sbin" \
+               -iname '*sqm*' -o -iname '*cake*' -o -iname '*ifb*' 2>/dev/null | grep -q .; then
+            echo "!! SQM 残留:"; find "$ROOT/etc" "$ROOT/usr" "$ROOT/www" "$ROOT/lib" "$ROOT/sbin" \
+              -iname '*sqm*' -o -iname '*cake*' -o -iname '*ifb*' 2>/dev/null; exit 1
+          fi
+          if find "$ROOT/usr/libexec" "$ROOT/sbin" "$ROOT/usr/sbin" -name 'tc*' 2>/dev/null | grep -q .; then
+            echo "!! tc 残留（SQM 依赖）"; exit 1
+          fi
+          echo "GONE sqm / cake / ifb / tc"
           # UU 已彻底移除：二进制 / init / 配置任何一个残留都算失败
           for p in usr/bin/uuplugin etc/init.d/uuplugin etc/uu.conf; do
             if [ -e "$ROOT/$p" ] || [ -L "$ROOT/$p" ]; then echo "!! UU 残留: $p"; exit 1; fi
